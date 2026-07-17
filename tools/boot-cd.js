@@ -1,4 +1,4 @@
-// boot-cd.js — boot a BIOS with a disc inserted, and screenshot the result.
+// boot-cd.js - boot a BIOS with a disc inserted, and screenshot the result.
 //
 //   node tools/boot-cd.js <bios.bin> <disc.bin> [steps] [out.png]
 //

@@ -1,4 +1,4 @@
-// trace-bios.js — boot a real BIOS and report how far it gets.
+// trace-bios.js - boot a real BIOS and report how far it gets.
 //
 //   node tools/trace-bios.js roms/bios/SCPH1001.BIN [steps]
 //

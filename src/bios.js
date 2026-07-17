@@ -1,4 +1,4 @@
-// bios.js — two jobs.
+// bios.js - two jobs.
 //
 //  1. Optionally hold a real BIOS ROM image (you drop your own dump in; none is
 //     shipped, it's copyrighted). psx.js copies it into MMU BIOS space.
@@ -6,7 +6,7 @@
 //  2. High-level-emulate the BIOS console output calls so test programs and
 //     homebrew can print text WITHOUT a real BIOS. On hardware, code prints a
 //     character by loading the function number into $t1 (r9) and jumping to a
-//     fixed address — 0xA0, 0xB0 or 0xC0 — where the BIOS has installed a jump
+//     fixed address - 0xA0, 0xB0 or 0xC0 - where the BIOS has installed a jump
 //     table. We intercept execution reaching those addresses (see cpu.step) and
 //     emulate the handful of functions that produce TTY output. Everything else
 //     is a no-op return.

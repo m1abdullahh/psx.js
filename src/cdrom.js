@@ -1,4 +1,4 @@
-// cdrom.js — the CD-ROM controller.
+// cdrom.js - the CD-ROM controller.
 //
 // This is the most state-machine-y device on the machine. The CPU talks to it
 // through four byte-wide registers (0x1F801800..03) whose meaning changes with a
@@ -10,18 +10,18 @@
 //      kind of response it is (INT3 = acknowledge, INT2 = a command completed,
 //      INT1 = a data sector is ready, INT5 = error).
 //   3. The CPU's interrupt handler reads the flag, drains the response FIFO, and
-//      ACKNOWLEDGES by writing the flag bits back — which lets the next queued
+//      ACKNOWLEDGES by writing the flag bits back - which lets the next queued
 //      response through.
 //
 // Sector data (the actual game bytes) is delivered separately through a data
 // FIFO, usually pulled out by DMA channel 3.
 //
 // TIMING MATTERS HERE more than anywhere else: a real drive delivers one sector
-// per 1/75th of a second (1/150th at double speed) — an eternity of CPU time.
+// per 1/75th of a second (1/150th at double speed) - an eternity of CPU time.
 // Game CD libraries are written against that rhythm: read a sector, process it,
 // pause the drive, all long before the next sector could possibly arrive. If we
 // deliver sectors too fast, a stray "data ready" interrupt fires before the
-// game's Pause lands — a situation impossible on hardware — and the library
+// game's Pause lands - a situation impossible on hardware - and the library
 // treats it as a failed read. So sector pacing below uses the real rate.
 
 import { IRQ } from './interrupts.js';
@@ -98,7 +98,7 @@ export class CDROM {
         if (this.index === 0) {
           // "want data" (BFRD): the sector is latched into the data FIFO only on
           // the 0->1 TRANSITION. A redundant set must NOT touch the read pointer
-          // — games drain one sector with several partial DMAs (e.g. 12-byte
+          // - games drain one sector with several partial DMAs (e.g. 12-byte
           // header, then 2048-byte body), re-asserting the bit between them.
           if (v & 0x80) { if (!this.bfrd) { this.bfrd = true; this.fillDataFifo(); } }
           else { this.bfrd = false; this.data = new Uint8Array(0); this.dataPtr = 0; }
@@ -208,7 +208,7 @@ export class CDROM {
   }
 
   test(p) {
-    // 0x20 = "get controller BIOS version/date" — a fixed 4-byte reply
+    // 0x20 = "get controller BIOS version/date" - a fixed 4-byte reply
     if ((p[0] || 0) === 0x20) this.enqueue(3, [0x94, 0x09, 0x19, 0xc0]);
     else this.enqueue(3, [this.driveStat()]);
   }

@@ -72,7 +72,7 @@ test('branch-delay slot: the instruction after a taken branch still runs', () =>
   const psx = run([
     asm.addiu(1, 0, 1),         // 0x00
     asm.beq(0, 0, 2),           // 0x04 branch to 0x04 + 4 + (2<<2) = 0x10
-    asm.addiu(2, 0, 99),        // 0x08 delay slot — MUST execute
+    asm.addiu(2, 0, 99),        // 0x08 delay slot - MUST execute
     asm.addiu(4, 0, 55),        // 0x0c skipped
     asm.addiu(3, 0, 7),         // 0x10 branch target
   ], 4);

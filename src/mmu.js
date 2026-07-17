@@ -1,4 +1,4 @@
-// mmu.js — the memory bus.
+// mmu.js - the memory bus.
 //
 // This is the PS1's equivalent of the Game Boy's MMU, but bigger: a 32-bit
 // address space with several mirrors of the same physical memory. Every CPU
@@ -43,7 +43,7 @@ export class MMU {
     this.ramW32 = new Uint32Array(this.ram.buffer);
     this.ramW16 = new Uint16Array(this.ram.buffer);
 
-    // Devices — wired up by psx.js. Null-safe: unwired I/O reads 0, writes vanish.
+    // Devices - wired up by psx.js. Null-safe: unwired I/O reads 0, writes vanish.
     this.intc = null;    // interrupt controller (I_STAT / I_MASK)
     this.dma = null;     // DMA controller
     this.gpu = null;     // GPU (GP0/GP1)

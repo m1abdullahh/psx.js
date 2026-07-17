@@ -24,7 +24,7 @@ test('memory is little-endian', () => {
 test('2 MB RAM mirrors across the low 8 MB window', () => {
   const m = new MMU();
   m.store32(0x00000000, 0x12345678);
-  // 0x00200000 is one 2 MB span up — same physical byte
+  // 0x00200000 is one 2 MB span up - same physical byte
   assert.equal(m.load32(0x00200000) >>> 0, 0x12345678);
 });
 

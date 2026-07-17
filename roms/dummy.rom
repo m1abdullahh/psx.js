@@ -1,0 +1,3 @@
+psx.js placeholder ROM. This file only exists so roms/ is present after a clone.
+Drop your own dumps beside it: a BIOS at roms/bios/SCPH1001.BIN and disc images
+(raw .bin, 2352-byte sectors) here in roms/. Real dumps are gitignored.

@@ -1,6 +1,6 @@
-// exe.js — the PS-EXE sideloader.
+// exe.js - the PS-EXE sideloader.
 //
-// A PS-EXE is the PS1's "load this into RAM and jump to it" format — the same
+// A PS-EXE is the PS1's "load this into RAM and jump to it" format - the same
 // idea as dropping a .ch8 straight into CHIP-8 memory, just with a header. The
 // real BIOS parses this header off a disc; we do it directly, which lets us run
 // homebrew and the JaCzekanski test programs with NO BIOS and NO CD-ROM. This

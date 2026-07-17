@@ -1,23 +1,23 @@
-// cop0.js — coprocessor 0, the "system control processor".
+// cop0.js - coprocessor 0, the "system control processor".
 //
 // COP0 is the part of the CPU that handles exceptions and interrupts. The Game
 // Boy did this with a handful of bytes (IME, and a jump to a fixed vector); the
 // MIPS version is a small bank of registers. The three that matter:
 //
-//   SR    (reg 12) — Status Register. Bit 0 (IEc) is the master interrupt
+//   SR    (reg 12) - Status Register. Bit 0 (IEc) is the master interrupt
 //                    enable, like the GB's IME. Bits 8..15 are per-source
 //                    interrupt masks (IM). Bit 22 (BEV) picks the exception
 //                    vector. Bits 0..5 are a 3-deep stack of (enable, mode)
 //                    pairs that gets pushed on an exception and popped by RFE.
-//   CAUSE (reg 13) — why the last exception happened. Bits 2..6 = ExcCode.
+//   CAUSE (reg 13) - why the last exception happened. Bits 2..6 = ExcCode.
 //                    Bits 8..15 = pending interrupts (IP); bit 10 is the
 //                    external hardware line from the interrupt controller.
 //                    Bit 31 (BD) = the exception happened in a branch-delay slot.
-//   EPC   (reg 14) — the address to return to (Exception Program Counter).
+//   EPC   (reg 14) - the address to return to (Exception Program Counter).
 //
 // Exception flow, mirroring the hardware:
 //   1. push the low 6 bits of SR two positions up (disables interrupts, enters
-//      kernel mode) — this is the "stack".
+//      kernel mode) - this is the "stack".
 //   2. record ExcCode in CAUSE and the faulting PC in EPC.
 //   3. jump to the exception vector.
 // RFE (return from exception) pops the stack, re-enabling interrupts.
@@ -41,7 +41,7 @@ export class Cop0 {
     this.cause = 0;      // reg 13
     this.epc = 0;        // reg 14
     this.badVaddr = 0;   // reg 8
-    // Debug/breakpoint registers (BPC, BDA, DCIC, ...) — stored so MTC0/MFC0
+    // Debug/breakpoint registers (BPC, BDA, DCIC, ...) - stored so MTC0/MFC0
     // round-trip cleanly even though we don't act on hardware breakpoints.
     this.misc = new Int32Array(16);
   }
@@ -52,7 +52,7 @@ export class Cop0 {
       case 12: return this.sr >>> 0;
       case 13: return this.cause >>> 0;
       case 14: return this.epc >>> 0;
-      case 15: return 0x00000002; // PRID — R3000A processor id
+      case 15: return 0x00000002; // PRID - R3000A processor id
       default: return this.misc[idx & 15] >>> 0;
     }
   }

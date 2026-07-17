@@ -1,9 +1,9 @@
-// run-exe.js — sideload a PS-EXE, run it, print its TTY output.
+// run-exe.js - sideload a PS-EXE, run it, print its TTY output.
 //
 // Usage:  node tools/run-exe.js path/to/test.exe
 //
 // Also exported as runExe(bytes) for use by tests and tools/gate.js. The run
-// stops when the program goes quiet (no new TTY output for a while) — most test
+// stops when the program goes quiet (no new TTY output for a while) - most test
 // programs print their result and then spin in an infinite loop.
 
 import { readFileSync } from 'node:fs';

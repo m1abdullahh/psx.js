@@ -1,4 +1,4 @@
-// asm.js — a tiny MIPS assembler for tests.
+// asm.js - a tiny MIPS assembler for tests.
 //
 // Just enough to hand-write short programs as arrays of 32-bit words and drop
 // them into RAM. Register numbers are used directly (r0..r31).

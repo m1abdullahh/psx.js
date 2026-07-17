@@ -1,4 +1,4 @@
-// spu.js — the Sound Processing Unit, with real voice synthesis.
+// spu.js - the Sound Processing Unit, with real voice synthesis.
 //
 // The SPU is a 24-voice sampler with 512 KB of its own sound RAM. A game
 // uploads compressed samples (SPU-ADPCM), then plays notes by pointing a voice

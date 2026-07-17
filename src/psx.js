@@ -1,4 +1,4 @@
-// psx.js — the whole machine, wired together.
+// psx.js - the whole machine, wired together.
 //
 // Like gameboy.js was for the Game Boy: it constructs every subsystem and
 // connects the wires between them (the MMU needs to reach the devices; the CPU
@@ -22,7 +22,7 @@ import { SIO } from './sio.js';
 
 // The CPU runs at ~33.8688 MHz and the screen refreshes ~60 times a second, so
 // a frame is roughly this many CPU cycles. We count one "cycle" per instruction
-// (a simplification — real instructions average a bit more), which is close
+// (a simplification - real instructions average a bit more), which is close
 // enough to drive the VBLANK interrupt and 60 Hz pacing.
 const CYCLES_PER_FRAME = 564480;
 
@@ -79,7 +79,7 @@ export class PSX {
     }
   }
 
-  // Run n instructions with peripherals stepped in chunks — the fast path.
+  // Run n instructions with peripherals stepped in chunks - the fast path.
   // Timer/CD delays are thousands of cycles, so 32-instruction granularity is
   // far finer than anything they can observe, and it removes two calls per
   // instruction from the hot loop.

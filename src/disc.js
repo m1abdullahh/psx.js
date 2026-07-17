@@ -1,8 +1,8 @@
-// disc.js — a CD-ROM disc image (a raw .bin, 2352-byte sectors).
+// disc.js - a CD-ROM disc image (a raw .bin, 2352-byte sectors).
 //
 // A PS1 disc is addressed in two ways:
-//   - MSF (minute:second:frame) — how the CPU asks for a position (Setloc), BCD.
-//   - LBA (logical block address) — a flat sector index. 75 frames per second,
+//   - MSF (minute:second:frame) - how the CPU asks for a position (Setloc), BCD.
+//   - LBA (logical block address) - a flat sector index. 75 frames per second,
 //     and a fixed 150-frame (2-second) lead-in, so  LBA = (m*60+s)*75 + f - 150.
 //
 // Each 2352-byte "Mode 2" sector is: 12 sync + 4 header + 8 subheader + 2048

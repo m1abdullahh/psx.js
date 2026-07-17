@@ -1,4 +1,4 @@
-// gate.js — run a whole ps1-tests category and summarize pass/fail.
+// gate.js - run a whole ps1-tests category and summarize pass/fail.
 //
 // Usage: node tools/gate.js <category>       e.g. gpu, gte, dma, cpu, timers
 //

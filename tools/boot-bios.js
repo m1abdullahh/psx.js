@@ -1,4 +1,4 @@
-// boot-bios.js — boot a real BIOS ROM (your own dump; none is shipped).
+// boot-bios.js - boot a real BIOS ROM (your own dump; none is shipped).
 //
 //   node tools/boot-bios.js path/to/bios.bin [steps]
 //

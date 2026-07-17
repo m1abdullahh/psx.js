@@ -1,4 +1,4 @@
-// cpu.js — the MIPS R3000A processor (the PS1's CPU).
+// cpu.js - the MIPS R3000A processor (the PS1's CPU).
 //
 // Same shape as the Game Boy's SM83: fetch a word, decode it, execute it,
 // repeat. Three things are genuinely new versus the Game Boy:
@@ -12,10 +12,10 @@
 //     and a pending (register, value) slot. Each instruction stages the slot
 //     left by the previous instruction, executes reading the register file
 //     (which does not yet contain the pending value), and only then lands the
-//     pending value — unless the instruction wrote that same register, in which
+//     pending value - unless the instruction wrote that same register, in which
 //     case the instruction's write wins. This gives exactly the semantics of
 //     the classic two-register-file trick (simias/Rustation) without copying
-//     all 32 registers on every instruction — which was the single hottest
+//     all 32 registers on every instruction - which was the single hottest
 //     cost in the whole emulator.
 //
 //  3. Exceptions live in COP0 (see cop0.js). SYSCALL, overflow, bad addresses
@@ -32,8 +32,8 @@ export class CPU {
   constructor(bus) {
     this.bus = bus;
     this.cop0 = new Cop0();
-    this.gte = null;   // COP2 — wired in P6
-    this.bios = null;  // HLE TTY hooks — wired by psx.js
+    this.gte = null;   // COP2 - wired in P6
+    this.bios = null;  // HLE TTY hooks - wired by psx.js
     this.intc = null;  // interrupt controller, for the external IRQ line
 
     this.regs = new Uint32Array(32);
@@ -72,7 +72,7 @@ export class CPU {
   delayedLoad(i, v) { this.loadReg = i; this.loadVal = v >>> 0; }
 
   // A data store is swallowed by the cache (never reaches RAM) when the cache is
-  // "isolated" — SR bit 16 (IsC). The BIOS sets this to scrub the instruction
+  // "isolated" - SR bit 16 (IsC). The BIOS sets this to scrub the instruction
   // cache by writing to low addresses without disturbing memory; missing it
   // corrupts RAM during boot (the kernel/handlers get zeroed). Reads are left
   // hitting memory, which is enough for the boot cache routines.
@@ -126,7 +126,7 @@ export class CPU {
       const phys = pc & 0x1fffffff;
       if (phys < 0x00800000) {
         const instr = this.ramW[(phys & 0x1fffff) >> 2];
-        // HLE the BIOS calls at 0xA0/0xB0/0xC0 — only while the dispatcher slot
+        // HLE the BIOS calls at 0xA0/0xB0/0xC0 - only while the dispatcher slot
         // is still empty (word 0). With no BIOS the slots stay zero forever, so
         // this always fires (it's what lets test ROMs print). With a real BIOS
         // it only covers the cold-boot calls made before the kernel installs
@@ -140,12 +140,12 @@ export class CPU {
       } else if (phys >= 0x1fc00000 && phys < 0x1fc80000) {
         this.decode(this.biosW[(phys - 0x1fc00000) >> 2]);
       } else {
-        // only RAM and the BIOS ROM are executable — anything else bus-errors
+        // only RAM and the BIOS ROM are executable - anything else bus-errors
         this.exception(EXC.IBE, pc);
       }
     }
 
-    // land the pending load — unless this instruction wrote the same register
+    // land the pending load - unless this instruction wrote the same register
     if (dReg !== 0 && dReg !== this.lastWrite) { this.regs[dReg] = dVal; this.regs[0] = 0; }
     this.cycles++;
   }
@@ -214,7 +214,7 @@ export class CPU {
       case 0x06: this.setReg(rd, this.reg(rt) >>> (this.reg(rs) & 31)); break;      // SRLV
       case 0x07: this.setReg(rd, (this.reg(rt) | 0) >> (this.reg(rs) & 31)); break; // SRAV
       case 0x08: this.branch = true; this.nextPc = this.reg(rs) >>> 0; break;       // JR
-      case 0x09: { const target = this.reg(rs) >>> 0; this.setReg(rd, this.nextPc); this.branch = true; this.nextPc = target; break; } // JALR (read rs before the link write — rd may equal rs)
+      case 0x09: { const target = this.reg(rs) >>> 0; this.setReg(rd, this.nextPc); this.branch = true; this.nextPc = target; break; } // JALR (read rs before the link write - rd may equal rs)
       case 0x0c: this.exception(EXC.SYSCALL); break; // SYSCALL
       case 0x0d: this.exception(EXC.BREAK); break;   // BREAK
       case 0x10: this.setReg(rd, this.hi); break;    // MFHI
@@ -239,7 +239,7 @@ export class CPU {
     }
   }
 
-  // op 0x01 — the BLTZ/BGEZ/BLTZAL/BGEZAL family, selected by the rt field.
+  // op 0x01 - the BLTZ/BGEZ/BLTZAL/BGEZAL family, selected by the rt field.
   bcond(rs, rt, immSe) {
     const v = this.reg(rs) | 0;
     const isGe = (rt & 1) !== 0;           // bit 0: 0 = LTZ, 1 = GEZ
@@ -347,7 +347,7 @@ export class CPU {
   // ---- coprocessor 0 -----------------------------------------------------
   cop0op(instr, rs, rt, rd) {
     switch (rs) {
-      case 0x00: { // MFC0 — CAUSE reflects the live hardware interrupt line (IP2)
+      case 0x00: { // MFC0 - CAUSE reflects the live hardware interrupt line (IP2)
         let v = this.cop0.read(rd);
         if (rd === 13 && this.intc !== null && this.intc.line) v |= 0x400;
         this.delayedLoad(rt, v);

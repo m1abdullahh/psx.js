@@ -5,7 +5,7 @@ import { loadExe } from '../src/exe.js';
 import { PAD } from '../src/sio.js';
 import { buildDemo } from '../tools/make-demo.js';
 
-// Run the hand-written "move the square" homebrew and drive it with the pad —
+// Run the hand-written "move the square" homebrew and drive it with the pad -
 // this exercises the whole interactive path: CPU executing MIPS -> SIO reading
 // the controller -> GPU drawing -> VSync pacing.
 function boot() {

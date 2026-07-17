@@ -1,10 +1,10 @@
-// interrupts.js — the interrupt controller (INTC).
+// interrupts.js - the interrupt controller (INTC).
 //
 // Just like the Game Boy had IF (requested) and IE (enabled), the PS1 has two
 // registers:
 //
-//   I_STAT (0x1F801070) — a bit is set when a device raises its interrupt.
-//   I_MASK (0x1F801074) — a bit is set to allow that interrupt through.
+//   I_STAT (0x1F801070) - a bit is set when a device raises its interrupt.
+//   I_MASK (0x1F801074) - a bit is set to allow that interrupt through.
 //
 // If any bit is set in BOTH, the controller pulls the CPU's external interrupt
 // line high. The CPU only *acts* on it if its own COP0 says interrupts are
@@ -12,7 +12,7 @@
 // device -> I_STAT & I_MASK -> COP0.
 //
 // A device requests an interrupt by OR-ing its bit into I_STAT. Software
-// ACKNOWLEDGES by *writing 0 to that bit* — writes to I_STAT can only clear
+// ACKNOWLEDGES by *writing 0 to that bit* - writes to I_STAT can only clear
 // bits, never set them (the classic PS1 gotcha).
 
 export const IRQ = {
@@ -34,7 +34,7 @@ export class Interrupts {
     this.stat = 0;
     this.mask = 0;
     // `line` caches (stat & mask) != 0 so the CPU can test one plain boolean
-    // per instruction instead of calling a function — this is on the hottest
+    // per instruction instead of calling a function - this is on the hottest
     // path in the whole emulator.
     this.line = false;
   }

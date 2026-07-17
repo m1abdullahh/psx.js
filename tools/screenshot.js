@@ -1,4 +1,4 @@
-// screenshot.js — run a PS-EXE for a while, then dump the GPU's VRAM.
+// screenshot.js - run a PS-EXE for a while, then dump the GPU's VRAM.
 //
 // Usage: node tools/screenshot.js <file.exe> [steps] [out.png]
 //

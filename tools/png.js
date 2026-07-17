@@ -1,4 +1,4 @@
-// png.js — a tiny PNG encoder/decoder using Node's built-in zlib (no deps).
+// png.js - a tiny PNG encoder/decoder using Node's built-in zlib (no deps).
 // Just enough to save GPU output and to read the test suite's reference images
 // for pixel comparison.
 

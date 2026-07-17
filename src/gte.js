@@ -1,4 +1,4 @@
-// gte.js — the Geometry Transformation Engine (coprocessor 2).
+// gte.js - the Geometry Transformation Engine (coprocessor 2).
 //
 // This is the one PS1 part with no Game Boy analogue: a fixed-point vector-math
 // unit that does all the 3D heavy lifting. The CPU has no floating point, so
@@ -73,7 +73,7 @@ export class GTE {
     switch (i) {
       case 7: case 16: case 17: case 18: case 19: this.d[i] = v & 0xffff; break; // unsigned Z
       // IR0..IR3 are 16-bit registers: a direct write stores the low 16 bits
-      // sign-extended (hardware truncates — it does NOT keep the full word).
+      // sign-extended (hardware truncates - it does NOT keep the full word).
       // Games write animation intermediates here that overflow 16 bits and
       // rely on the truncation; keeping the raw value exploded character
       // meshes through MVMVA/GPF/SQR.
@@ -164,7 +164,7 @@ export class GTE {
     else if (v > 0x7fff) { v = 0x7fff; this.flag |= 1 << (25 - i); }
     this.d[8 + i] = v;
   }
-  // IR saturation is judged on the MAC *register* value — i.e. the low 32 bits
+  // IR saturation is judged on the MAC *register* value - i.e. the low 32 bits
   // of the shifted result, not the full 44-bit value. With sf=0 a big result
   // wraps at 2^31 and can saturate with the OPPOSITE sign of the true value.
   setMacIr(i, value, sf, lm) { this.setMac(i, value, sf); this.setIr(i, this.d[24 + i], lm); }
@@ -223,7 +223,7 @@ export class GTE {
       const u = UNR[((d - 0x7fc0) >> 7) & 0x1ff] + 0x101;
       d = ((0x2000080 - d * u) >> 8);
       d = ((0x0000080 + d * u) >> 8);
-      // n*d is up to ~2^33 — JS shift operators wrap at 32 bits, which used to
+      // n*d is up to ~2^33 - JS shift operators wrap at 32 bits, which used to
       // zero the quotient for close-to-camera vertices (the "exploded polygon"
       // glitch). Divide as a float and floor instead.
       return Math.min(0x1ffff, Math.floor((n * d + 0x8000) / 65536));
@@ -344,7 +344,7 @@ export class GTE {
       let acc = this.ext44(i + 1, T[i] * 0x1000 + M[i * 3] * V[0]);
       if (tx === 2) {
         // hardware bug: with the FC translation, the (FC + first product) sum
-        // only IR-saturation-checks (lm=0) and is then thrown away — the MAC
+        // only IR-saturation-checks (lm=0) and is then thrown away - the MAC
         // keeps just the last two products.
         const t = (sf ? Math.floor(acc / 4096) : acc) | 0;
         if (t < -0x8000 || t > 0x7fff) this.flag |= 1 << (24 - i);
@@ -403,7 +403,7 @@ export class GTE {
   }
   lightColor(sf, lm) {
     // the IR vector is latched before any row writes back into IR1..3, and
-    // BK*0x1000 reaches 2^43 — so each accumulation step needs its own 44-bit
+    // BK*0x1000 reaches 2^43 - so each accumulation step needs its own 44-bit
     // overflow check (different steps can overflow in different directions)
     const ir1 = this.IR1, ir2 = this.IR2, ir3 = this.IR3;
     let a = this.ext44(1, this.ext44(1, this.RBK * 0x1000 + this.LR1 * ir1) + this.LR2 * ir2);
@@ -496,7 +496,7 @@ export class GTE {
     this.pushColor(this.d[25] >> 4, this.d[26] >> 4, this.d[27] >> 4);
   }
   // the inner far-color difference: 44-bit-check, shift by sf, then saturate
-  // to s16 with lm=0 — setting the IR saturation flag when it clips
+  // to s16 with lm=0 - setting the IR saturation flag when it clips
   fcTerm(i, v, sf) {
     this.checkMac44(i, v);
     let s = (sf ? Math.floor(v / 4096) : v) | 0;

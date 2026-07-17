@@ -1,4 +1,4 @@
-// bench.js — measure emulation speed on the real workload.
+// bench.js - measure emulation speed on the real workload.
 //
 //   node tools/bench.js [steps]
 //

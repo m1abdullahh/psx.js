@@ -1,4 +1,4 @@
-// gpu.js — the GPU, as a software rasterizer.
+// gpu.js - the GPU, as a software rasterizer.
 //
 // The Game Boy's PPU walked one scanline at a time and could only draw tiles and
 // sprites on a fixed grid. The PS1 GPU is a general 2D triangle rasterizer that
@@ -8,14 +8,14 @@
 // of that VRAM is scanned out to the TV.
 //
 // We mirror the hardware exactly: VRAM is a Uint16Array of 15-bit BGR colors,
-// and every primitive writes pixels straight into it — no z-buffer (the PS1 has
+// and every primitive writes pixels straight into it - no z-buffer (the PS1 has
 // none; games sort back-to-front themselves via the ordering table). That makes
 // dithering, semi-transparency, the mask bit and VRAM read-back all explicit and
 // debuggable, which is the whole point for learning.
 //
 // Two register ports:
-//   GP0 (0x1F801810 write) — drawing commands + pixel data
-//   GP1 (0x1F801814 write) — display control (resolution, scanout position, ...)
+//   GP0 (0x1F801810 write) - drawing commands + pixel data
+//   GP1 (0x1F801814 write) - display control (resolution, scanout position, ...)
 //   reads: GPUREAD (0x..810) returns VRAM data; GPUSTAT (0x..814) is status.
 
 import { IRQ } from './interrupts.js';
@@ -248,7 +248,7 @@ export class GPU {
 
   fillTriangle(a, b, c, o) {
     // Hardware size rejection: polygons spanning >1023 horizontally or >511
-    // vertically are NOT drawn. Games depend on this — the GTE clamps
+    // vertically are NOT drawn. Games depend on this - the GTE clamps
     // off-screen vertices to ±0x3FF and the resulting giant triangles are
     // expected to vanish here, not smear across the screen.
     if (Math.max(a.x, b.x, c.x) - Math.min(a.x, b.x, c.x) >= 1024) return;
@@ -267,7 +267,7 @@ export class GPU {
 
     // The three edge functions are linear in x and y, so instead of recomputing
     // them per pixel we evaluate them once at (minX,minY) and step by constant
-    // deltas — 3 integer adds per pixel instead of 6 multiplies.
+    // deltas - 3 integer adds per pixel instead of 6 multiplies.
     const dw0dx = b.y - c.y, dw0dy = c.x - b.x;
     const dw1dx = c.y - a.y, dw1dy = a.x - c.x;
     const dw2dx = a.y - b.y, dw2dy = b.x - a.x;
@@ -491,7 +491,7 @@ export class GPU {
   // ---- present: convert the displayed VRAM window to RGBA for a canvas ----
   getRGBA() {
     const w = this.dispW, h = this.dispH;
-    // reuse the buffer across frames — allocating ~700 KB per frame is GC churn
+    // reuse the buffer across frames - allocating ~700 KB per frame is GC churn
     if (!this._rgba || this._rgba.length !== w * h * 4) this._rgba = new Uint8ClampedArray(w * h * 4);
     const out = this._rgba;
     for (let y = 0; y < h; y++) {

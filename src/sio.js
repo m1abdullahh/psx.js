@@ -1,4 +1,4 @@
-// sio.js — SIO0: controllers and memory cards.
+// sio.js - SIO0: controllers and memory cards.
 //
 // The controller port is a tiny synchronous serial bus: the CPU sends a byte and
 // simultaneously receives one back. Reading a digital pad is a fixed handshake:
@@ -10,7 +10,7 @@
 //   TX 0x00 -> RX buttonsHi
 //
 // Buttons are active-LOW (a 0 bit means pressed). After each exchange the pad
-// pulses /ACK, which raises the controller interrupt — games wait on that.
+// pulses /ACK, which raises the controller interrupt - games wait on that.
 //
 // We implement one digital pad on port 1 and report "no device" for the memory
 // card, which is enough for a game to detect its controller.
@@ -97,7 +97,7 @@ export class SIO {
       else this.device = 0;                                     // 0x81 = memory card -> absent
     } else if (this.device === 1) {
       switch (this.seq) {
-        // 0x42 = read; 0x43 = config probe — a digital pad answers both alike
+        // 0x42 = read; 0x43 = config probe - a digital pad answers both alike
         case 1: if (tx === 0x42 || tx === 0x43) { resp = 0x41; this.seq = 2; } else this.seq = 0; break;
         case 2: resp = 0x5a; this.seq = 3; break;
         case 3: resp = this.buttons & 0xff; this.seq = 4; break;

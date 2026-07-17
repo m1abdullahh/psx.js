@@ -19,7 +19,7 @@ test('SPU sound-RAM transfer stores and advances the address', () => {
 });
 
 // Upload a tiny looping ADPCM sample (constant amplitude), key a voice on, and
-// pull mixed audio — the whole synthesis path in one test.
+// pull mixed audio - the whole synthesis path in one test.
 function primeVoice(spu) {
   // transfer a 16-byte block to sound RAM @ 0x1000: shift=2 filter=0,
   // flags = end+repeat (single-block loop), nibbles all 1 -> samples ~1024

@@ -1,4 +1,4 @@
-// timers.js — the three "root counters".
+// timers.js - the three "root counters".
 //
 // The Game Boy had two timers (DIV and TIMA); the PS1 has three, each a 16-bit
 // counter with a target value and a mode register that decides what clocks it,
@@ -20,7 +20,7 @@
 //
 // Clock sources: timer 2 can run at sysclock or sysclock/8; timers 0 and 1 can
 // use the GPU's dot-clock / h-blank. Precise GPU-derived clocks need the pixel
-// timing we don't model, so those fall back to the system clock — good enough
+// timing we don't model, so those fall back to the system clock - good enough
 // for timekeeping, not for cycle-exact scanline tricks (documented limitation).
 
 import { IRQ } from './interrupts.js';
@@ -70,7 +70,7 @@ export class Timers {
 
   step(cycles) {
     // Timer 0 can be clocked by the GPU dot-clock, Timer 1 by the h-blank
-    // (scanline) rate, and Timer 2 by sysclock/8 — otherwise all run on the
+    // (scanline) rate, and Timer 2 by sysclock/8 - otherwise all run on the
     // system clock. We approximate the dot/h-blank rates from the CPU clock
     // (~33.87 MHz): ~2160 cycles per scanline, ~6 per dot. This is what makes
     // the BIOS's "wait until Timer 1 stops changing" boot loop terminate.

@@ -1,9 +1,9 @@
-// make-demo.js — hand-assemble a tiny PS1 homebrew and write it as a PS-EXE.
+// make-demo.js - hand-assemble a tiny PS1 homebrew and write it as a PS-EXE.
 //
 // "Move the square": a real MIPS program that runs on the emulator's CPU. Each
 // frame it reads the digital pad over SIO, nudges a square by the D-pad, clears
 // the screen and draws the square through the GPU. It exercises the full
-// interactive path — CPU + controller + GPU — as an actual program, not a
+// interactive path - CPU + controller + GPU - as an actual program, not a
 // JS-driven demo.
 //
 //   node tools/make-demo.js            # writes roms/paddemo.exe

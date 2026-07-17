@@ -35,7 +35,6 @@
   sectors) or a PS-EXE, then POWER ON. Audio starts on the first click (browser rule).
   <b>Keys:</b> arrows = D-pad · <b>Z</b>=✕ · <b>X</b>=◯ · <b>A</b>=□ · <b>S</b>=△ ·
   <b>Q/W</b>=L1/R1 · <b>Enter</b>=Start · <b>Right&nbsp;Shift</b>=Select.
-  Serve this folder: <code>python3 -m http.server</code>.
 </p>
 
 <script type="module">
@@ -92,7 +91,7 @@ function startAudio() {
 }
 
 // ---- main loop --------------------------------------------------------------
-const BUILD = 'b12-gte-exact';  // bump when src/ changes — shown in the HUD so a stale cache is obvious
+const BUILD = 'b12-gte-exact';  // bump when src/ changes - shown in the HUD so a stale cache is obvious
 let img = null, lastT = 0, emuFrames = 0, baseStatus = '';
 
 // live view of what the emulated pad actually sees (buttons are active-low)
@@ -124,7 +123,7 @@ function loop(t) {
   if (!lastWall) lastWall = t;
   // Pace by wall clock, not by rAF ticks: accumulate real elapsed time and run
   // however many emulated frames fit (up to 3, so a stall can't spiral). This
-  // keeps game time locked to real time — hiccups drop display frames instead
+  // keeps game time locked to real time - hiccups drop display frames instead
   // of slowing the game down.
   emuDebt += t - lastWall; lastWall = t;
   if (emuDebt > FRAME_MS * 4) emuDebt = FRAME_MS * 4;

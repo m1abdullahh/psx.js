@@ -1,4 +1,4 @@
-// dma.js — the DMA controller (Direct Memory Access).
+// dma.js - the DMA controller (Direct Memory Access).
 //
 // DMA is a copy engine that moves blocks of memory between RAM and a device
 // without the CPU shuffling each word. The Game Boy had exactly one, hard-wired
@@ -12,9 +12,9 @@
 // immediately (the CPU is paused on real hardware anyway).
 //
 // Three "sync modes" cover every use:
-//   0 burst        — move BCR words in one go (CD-ROM, SPU, and the OTC channel)
-//   1 block        — move (blocksize x blockcount) words (VRAM/MDEC image data)
-//   2 linked-list  — walk a chain of GPU command packets in RAM (the big one:
+//   0 burst        - move BCR words in one go (CD-ROM, SPU, and the OTC channel)
+//   1 block        - move (blocksize x blockcount) words (VRAM/MDEC image data)
+//   2 linked-list  - walk a chain of GPU command packets in RAM (the big one:
 //                    this is how games hand a whole frame's draw list to the GPU)
 //
 // Channel 6, "OTC" (ordering table clear), is special: it doesn't touch a device
@@ -88,7 +88,7 @@ export class DMA {
     if (ch === 6) this.runOTC();
     else if (sync === 2) {
       // Linked-list (GPU) timing: on hardware the DMA owns the bus, so the walk
-      // is effectively atomic w.r.t. the CPU — but it starts a moment after the
+      // is effectively atomic w.r.t. the CPU - but it starts a moment after the
       // kick, and games running from I-cache can finish writing the last
       // packets in that window. So: hold the channel busy for a short grace
       // period, then perform the whole walk atomically. (A cycle-paced walk
@@ -96,7 +96,7 @@ export class DMA {
       // walker and relinks the live list under it.)
       // Window size: heavy frames (animation-loop wraps recompute deltas) can
       // still be writing the last character's packets tens of thousands of
-      // cycles after the kick. ~49k cycles ≈ 1.5 ms ≈ 9% of a frame — long
+      // cycles after the kick. ~49k cycles ≈ 1.5 ms ≈ 9% of a frame - long
       // enough for stragglers, far below the next frame's buffer reuse.
       this.listCh = ch;
       this.listDelay = 49152;
@@ -169,7 +169,7 @@ export class DMA {
   deviceWrite(ch, word) {
     if (ch === 2 && this.gpu) this.gpu.writeGP0(word);
     else if (ch === 4 && this.spu) this.spu.dmaWrite(word);
-    // MDECin (0) etc. — added with those devices
+    // MDECin (0) etc. - added with those devices
   }
   deviceRead(ch) {
     if (ch === 2 && this.gpu) return this.gpu.readGP0();

@@ -1,4 +1,4 @@
-// demo3d.js — a rotating 3D cube driven through the *real* GTE and GPU.
+// demo3d.js - a rotating 3D cube driven through the *real* GTE and GPU.
 //
 // This is our stand-in for the PSn00bSDK "n00bdemo" (which needs a Linux MIPS
 // toolchain we can't run here). It exercises the full geometry pipeline exactly

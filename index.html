@@ -1,0 +1,234 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>psx.js</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 20px; background: #0e1116; color: #cdd6e0;
+    font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace;
+    display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  h1 { font-size: 16px; letter-spacing: 2px; margin: 0; font-weight: 600; }
+  #screen { image-rendering: pixelated; width: 640px; height: 480px;
+    background: #000; border: 1px solid #2a3140; border-radius: 6px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  button, label.btn { background: #1b2230; border: 1px solid #2f3a4d; border-radius: 5px;
+    padding: 6px 12px; cursor: pointer; color: inherit; font: inherit; }
+  button:hover, label.btn:hover { background: #232c3d; }
+  button:disabled { opacity: .4; cursor: default; }
+  .hint { color: #6b7688; font-size: 12px; max-width: 660px; text-align: center; }
+  code { color: #9ecbff; }
+  #hud { font-size: 12px; color: #7ee787; min-height: 1.2em; }
+  .on { color: #7ee787; }
+</style>
+
+<h1>psx.js</h1>
+<canvas id="screen" width="320" height="240"></canvas>
+<div id="hud"></div>
+<div class="row">
+  <label class="btn">1 · BIOS<input id="biosFile" type="file" accept=".bin,.BIN" hidden></label>
+  <label class="btn">2 · Disc / PS-EXE<input id="discFile" type="file" accept=".bin,.BIN,.exe,.psexe" hidden></label>
+  <button id="power" disabled>3 · POWER ON</button>
+  <button id="cube">GTE cube demo</button>
+  <label><input id="turbo" type="checkbox"> turbo</label>
+</div>
+<p class="hint">
+  Load your own <code>SCPH1001.bin</code> BIOS, then a disc image (raw <code>.bin</code>, 2352-byte
+  sectors) or a PS-EXE, then POWER ON. Audio starts on the first click (browser rule).
+  <b>Keys:</b> arrows = D-pad · <b>Z</b>=✕ · <b>X</b>=◯ · <b>A</b>=□ · <b>S</b>=△ ·
+  <b>Q/W</b>=L1/R1 · <b>Enter</b>=Start · <b>Right&nbsp;Shift</b>=Select.
+  Serve this folder: <code>python3 -m http.server</code>.
+</p>
+
+<script type="module">
+import { PSX } from './src/psx.js';
+import { Disc } from './src/disc.js';
+import { loadExe } from './src/exe.js';
+import { PAD } from './src/sio.js';
+
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+const hud = document.getElementById('hud');
+const status = (s) => { baseStatus = s; renderHud(); };
+
+let psx = null, raf = 0, running = false;
+let biosBytes = null, discBytes = null, exeBytes = null;
+let audioCtx = null;
+
+// ---- files ---------------------------------------------------------------
+const biosIn = document.getElementById('biosFile');
+const discIn = document.getElementById('discFile');
+const power = document.getElementById('power');
+
+biosIn.addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  biosBytes = new Uint8Array(await f.arrayBuffer());
+  status(`BIOS loaded (${biosBytes.length / 1024} KB)`); armPower();
+});
+discIn.addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  status(`reading ${f.name} (${(f.size / 1e6).toFixed(0)} MB)…`);
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  if (bytes.length > 0x800 && String.fromCharCode(...bytes.subarray(0, 8)) === 'PS-X EXE') {
+    exeBytes = bytes; discBytes = null;
+    status(`PS-EXE loaded (${(bytes.length / 1024).toFixed(0)} KB)`);
+  } else {
+    discBytes = bytes; exeBytes = null;
+    status(`disc loaded (${(bytes.length / 1e6).toFixed(0)} MB, ${(bytes.length / 2352) | 0} sectors)`);
+  }
+  armPower();
+});
+function armPower() { power.disabled = !(exeBytes || (biosBytes && discBytes) || biosBytes); }
+
+// ---- audio -----------------------------------------------------------------
+function startAudio() {
+  if (audioCtx) return;
+  audioCtx = new AudioContext({ sampleRate: 44100 });
+  const node = audioCtx.createScriptProcessor(1024, 0, 2);
+  node.onaudioprocess = (e) => {
+    const L = e.outputBuffer.getChannelData(0), R = e.outputBuffer.getChannelData(1);
+    if (psx && running) psx.spu.mix(L, R);
+    else { L.fill(0); R.fill(0); }
+  };
+  node.connect(audioCtx.destination);
+}
+
+// ---- main loop --------------------------------------------------------------
+const BUILD = 'b12-gte-exact';  // bump when src/ changes — shown in the HUD so a stale cache is obvious
+let img = null, lastT = 0, emuFrames = 0, baseStatus = '';
+
+// live view of what the emulated pad actually sees (buttons are active-low)
+function padHud() {
+  if (!psx) return '';
+  const held = (~psx.sio.buttons) & 0xffff;
+  if (!held) return '';
+  const names = [];
+  for (const [name, mask] of Object.entries(PAD)) if (held & mask) names.push(name.toUpperCase());
+  return '  ·  pad: [' + names.join(' + ') + ']';
+}
+function renderHud() { hud.textContent = baseStatus + padHud(); }
+
+function blit() {
+  const fb = psx.gpu.getRGBA();
+  if (canvas.width !== fb.width || canvas.height !== fb.height) {
+    canvas.width = fb.width; canvas.height = fb.height; img = null;
+  }
+  if (!img) img = ctx.createImageData(fb.width, fb.height);
+  img.data.set(fb.data);
+  ctx.putImageData(img, 0, 0);
+}
+
+const FRAME_MS = 1000 / 59.29;   // NTSC frame time
+let emuDebt = 0, lastWall = 0;
+
+function loop(t) {
+  if (!running) return;
+  if (!lastWall) lastWall = t;
+  // Pace by wall clock, not by rAF ticks: accumulate real elapsed time and run
+  // however many emulated frames fit (up to 3, so a stall can't spiral). This
+  // keeps game time locked to real time — hiccups drop display frames instead
+  // of slowing the game down.
+  emuDebt += t - lastWall; lastWall = t;
+  if (emuDebt > FRAME_MS * 4) emuDebt = FRAME_MS * 4;
+
+  let ran = 0;
+  if (document.getElementById('turbo').checked) {
+    for (let i = 0; i < 8; i++) psx.runFrame();
+    ran = 8; emuDebt = 0;
+  } else {
+    while (emuDebt >= FRAME_MS && ran < 3) { psx.runFrame(); emuDebt -= FRAME_MS; ran++; }
+  }
+  if (ran > 0) { emuFrames += ran; blit(); }
+
+  if (t - lastT > 500) {
+    // emulated frames vs wall-clock at ~59.3 fps nominal
+    const pct = Math.round((emuFrames / ((t - lastT) / 1000) / 59.29) * 100);
+    baseStatus = `running · ${pct}% speed · ${psx.spu.activeVoices()} voices · ${BUILD}`;
+    renderHud();
+    emuFrames = 0; lastT = t;
+  }
+  raf = requestAnimationFrame(loop);
+}
+
+function powerOn() {
+  power.blur();            // Enter must go to the game, not re-click this button
+  cancelAnimationFrame(raf);
+  startAudio(); audioCtx.resume();
+  psx = new PSX();
+  if (biosBytes) psx.loadBios(biosBytes);
+  if (discBytes) psx.loadDisc(Disc.fromBytes(discBytes));
+  if (exeBytes && !discBytes) {
+    if (!biosBytes) { try { loadExe(psx, exeBytes); } catch (e) { status('Error: ' + e.message); return; } }
+    else loadExe(psx, exeBytes);
+  }
+  running = true; lastT = performance.now(); emuFrames = 0; emuDebt = 0; lastWall = 0;
+  status(discBytes ? 'booting BIOS + disc… (the logo takes a few seconds)' : 'running');
+  raf = requestAnimationFrame(loop);
+}
+power.addEventListener('click', powerOn);
+
+// ---- keyboard -> digital pad -------------------------------------------------
+const KEYS = {
+  ArrowUp: PAD.up, ArrowDown: PAD.down, ArrowLeft: PAD.left, ArrowRight: PAD.right,
+  KeyZ: PAD.cross, KeyX: PAD.circle, KeyA: PAD.square, KeyS: PAD.triangle,
+  KeyQ: PAD.l1, KeyW: PAD.r1, KeyE: PAD.l2, KeyR: PAD.r2,
+  Enter: PAD.start, Space: PAD.start, ShiftRight: PAD.select,
+};
+// capture phase: we see the key before any focused button/checkbox can eat it
+addEventListener('keydown', (e) => {
+  const m = KEYS[e.code];
+  if (m && psx) { e.preventDefault(); e.stopPropagation(); psx.setButton(m, true); renderHud(); }
+}, true);
+addEventListener('keyup', (e) => {
+  const m = KEYS[e.code];
+  if (m && psx) { e.preventDefault(); e.stopPropagation(); psx.setButton(m, false); renderHud(); }
+}, true);
+
+// ---- built-in spinning cube (no files needed) --------------------------------
+const FIX = (x) => Math.round(x * 4096) & 0xffff;
+const pack = (lo, hi) => ((lo & 0xffff) | ((hi & 0xffff) << 16)) >>> 0;
+function cubeFrame(gte, gpu, ang) {
+  gpu.writeGP0((0xe3 << 24) | 0); gpu.writeGP0((0xe4 << 24) | (319 | (239 << 10))); gpu.writeGP0((0xe5 << 24) | 0);
+  gpu.writeGP0(0x02000010); gpu.writeGP0(pack(0, 0)); gpu.writeGP0(pack(320, 240));
+  const cx = Math.cos(ang * 0.7), sx = Math.sin(ang * 0.7), cy = Math.cos(ang), sy = Math.sin(ang);
+  const m = [cy, sy * sx, sy * cx, 0, cx, -sx, -sy, cy * sx, cy * cx].map(FIX);
+  gte.writeControl(0, pack(m[0], m[1])); gte.writeControl(1, pack(m[2], m[3]));
+  gte.writeControl(2, pack(m[4], m[5])); gte.writeControl(3, pack(m[6], m[7])); gte.writeControl(4, m[8]);
+  gte.writeControl(24, 160 << 16); gte.writeControl(25, 120 << 16); gte.writeControl(26, 300);
+  gte.writeControl(5, 0); gte.writeControl(6, 0); gte.writeControl(7, 400);
+  const s = 90, V = [[-s,-s,-s],[s,-s,-s],[s,s,-s],[-s,s,-s],[-s,-s,s],[s,-s,s],[s,s,s],[-s,s,s]];
+  const faces = [[[0,1,2,3],0x0000ff],[[5,4,7,6],0x00ff00],[[4,0,3,7],0xff0000],[[1,5,6,2],0xffff00],[[4,5,1,0],0xff00ff],[[3,2,6,7],0x00ffff]];
+  const proj = (v) => {
+    gte.writeData(0, pack(v[0][0], v[0][1])); gte.writeData(1, v[0][2] & 0xffff);
+    gte.writeData(2, pack(v[1][0], v[1][1])); gte.writeData(3, v[1][2] & 0xffff);
+    gte.writeData(4, pack(v[2][0], v[2][1])); gte.writeData(5, v[2][2] & 0xffff);
+    gte.execute((0x12 << 26) | (1 << 25) | (1 << 19) | 0x30);
+    const u = (w) => pack((w << 16) >> 16, w >> 16);
+    return [u(gte.readData(12)), u(gte.readData(13)), u(gte.readData(14))];
+  };
+  for (const [idx, color] of faces) {
+    for (const tri of [[idx[0], idx[1], idx[2]], [idx[0], idx[2], idx[3]]]) {
+      const p = proj(tri.map((k) => V[k]));
+      gpu.writeGP0((0x30 << 24) | color); gpu.writeGP0(p[0]);
+      gpu.writeGP0(color); gpu.writeGP0(p[1]); gpu.writeGP0(color); gpu.writeGP0(p[2]);
+    }
+  }
+}
+document.getElementById('cube').onclick = () => {
+  cancelAnimationFrame(raf); running = false;
+  psx = new PSX(); let ang = 0;
+  status('spinning cube (real GTE projection + GPU rasterizer)');
+  (function cubeLoop() { ang += 0.02; cubeFrame(psx.gte, psx.gpu, ang); blit(); raf = requestAnimationFrame(cubeLoop); })();
+};
+
+// drag & drop: a 512 KB file is a BIOS, anything else goes to the disc slot
+canvas.addEventListener('dragover', (e) => e.preventDefault());
+canvas.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  for (const f of e.dataTransfer.files) {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    if (bytes.length === 512 * 1024) { biosBytes = bytes; status('BIOS loaded (drop)'); }
+    else if (String.fromCharCode(...bytes.subarray(0, 8)) === 'PS-X EXE') { exeBytes = bytes; discBytes = null; status('PS-EXE loaded (drop)'); }
+    else { discBytes = bytes; exeBytes = null; status(`disc loaded (drop, ${(bytes.length / 1e6).toFixed(0)} MB)`); }
+  }
+  armPower();
+});
+</script>

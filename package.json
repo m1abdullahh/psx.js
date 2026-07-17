@@ -1,0 +1,9 @@
+{
+  "name": "psx.js",
+  "version": "0.1.0",
+  "description": "A readable, learning-focused PlayStation 1 emulator in JavaScript.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

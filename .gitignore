@@ -1,0 +1,18 @@
+# ---- roms/: never commit anything in here ---------------------------------
+# Everything under roms/ is one of: a copyrighted BIOS or game dump you supply
+# yourself (SCPH1001.BIN, Tekken3.bin, ...), a downloaded test-ROM bundle
+# (ps1-tests, psn00b), or a generated homebrew demo (paddemo.exe). None of it
+# belongs in version control. The README is the only tracked file in there.
+/roms/*
+!/roms/README.md
+
+# ---- generated / scratch output -------------------------------------------
+# Screenshot + gate tools dump PNG/PPM images; keep only the milestone shots
+# that the docs reference.
+*.png
+*.ppm
+!docs/*.png
+
+# ---- environment cruft -----------------------------------------------------
+node_modules/
+.DS_Store

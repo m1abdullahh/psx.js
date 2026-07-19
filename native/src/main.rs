@@ -18,6 +18,11 @@ mod shell;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() <= 1 {
+        // Launched with no arguments (e.g. double-clicked): show file pickers.
+        launch_gui();
+        return;
+    }
     match args.get(1).map(|s| s.as_str()) {
         Some("--tty") => run_tty(args.get(2).map(|s| s.as_str())),
         Some("--png") => screenshot(&args[2..]),
@@ -63,6 +68,36 @@ fn main() {
 fn fail(e: Box<dyn std::error::Error>) {
     eprintln!("error: {e}");
     std::process::exit(1);
+}
+
+/// Double-click / no-args launch: pick a BIOS and (optionally) a game with native
+/// file dialogs, then run in the window. Renderer + scale are switchable in-app
+/// (F1/F2/F3, number keys).
+fn launch_gui() {
+    let bios = match rfd::FileDialog::new()
+        .set_title("Select a PlayStation BIOS ROM (e.g. SCPH1001.BIN)")
+        .add_filter("BIOS ROM", &["bin", "BIN", "rom", "ROM"])
+        .pick_file()
+    {
+        Some(p) => p,
+        None => return, // cancelled
+    };
+    let disc = rfd::FileDialog::new()
+        .set_title("Select a game disc image (.bin) — or Cancel to boot the BIOS only")
+        .add_filter("Disc image", &["bin", "BIN", "img", "IMG", "iso", "ISO"])
+        .pick_file();
+
+    let source = shell::Source::Boot {
+        bios: bios.to_string_lossy().into_owned(),
+        disc: disc.map(|d| d.to_string_lossy().into_owned()),
+    };
+    // Default to the hybrid hardware renderer at 3x; switch live with F1/F2/F3.
+    if let Err(e) = shell::run(source, 3, false) {
+        rfd::MessageDialog::new()
+            .set_title("PSX — error")
+            .set_description(e.to_string())
+            .show();
+    }
 }
 
 /// Headless PS-EXE runner: stream BIOS-TTY output, stop when quiet or hung.

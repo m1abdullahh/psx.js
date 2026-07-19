@@ -30,7 +30,28 @@ pub enum Source {
     Boot { bios: String, disc: Option<String> },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Software,
+    Hybrid,
+    Pure,
+}
+impl Mode {
+    fn label(&self) -> &'static str {
+        match self {
+            Mode::Software => "Software",
+            Mode::Hybrid => "Hardware",
+            Mode::Pure => "Pure-GPU",
+        }
+    }
+}
+
 type BoxErr = Box<dyn std::error::Error>;
+
+fn title(mode: Mode, scale: u32) -> String {
+    let s = if mode == Mode::Software { String::new() } else { format!(" {scale}x") };
+    format!("PSX — {}{s}   [F1 SW · F2 HW · F3 Pure · 1-5 scale · Esc quit]", mode.label())
+}
 
 const SAMPLE_RATE: u32 = 44_100;
 const SAMPLES_PER_FRAME: usize = (SAMPLE_RATE / 60) as usize; // 735 (44100/60 exactly)
@@ -121,9 +142,17 @@ pub fn run(source: Source, hw_scale: u32, pure: bool) -> Result<(), BoxErr> {
         Pixels::new(bw, bh, surface)?
     };
 
-    // When hw_scale > 0, primitives are rasterized on the GPU (at that internal
-    // resolution) instead of presenting the software framebuffer directly.
-    let mut hw_renderer = if hw_scale > 0 { Some(HwRenderer::new(hw_scale)) } else { None };
+    // Renderer state — switchable at runtime with F1/F2/F3 and the number keys.
+    let mut scale = hw_scale.max(1);
+    let mut mode = if hw_scale == 0 {
+        Mode::Software
+    } else if pure {
+        Mode::Pure
+    } else {
+        Mode::Hybrid
+    };
+    let mut hw: Option<HwRenderer> = if mode == Mode::Software { None } else { Some(HwRenderer::new(scale)) };
+    window.set_title(&title(mode, scale));
 
     let audio = Audio::new();
     if audio.is_none() {
@@ -145,8 +174,47 @@ pub fn run(source: Source, hw_scale: u32, pure: bool) -> Result<(), BoxErr> {
                     ..
                 } => {
                     let pressed = state == ElementState::Pressed;
-                    if vk == VirtualKeyCode::Escape && pressed {
-                        *control_flow = ControlFlow::Exit;
+                    if pressed {
+                        use VirtualKeyCode as V;
+                        let mut changed = true;
+                        match vk {
+                            V::Escape => *control_flow = ControlFlow::Exit,
+                            V::F1 => mode = Mode::Software,
+                            V::F2 => {
+                                if hw.is_none() {
+                                    hw = Some(HwRenderer::new(scale));
+                                }
+                                mode = Mode::Hybrid;
+                            }
+                            V::F3 => {
+                                let r = hw.get_or_insert_with(|| HwRenderer::new(scale));
+                                r.seed(psx.bus.gpu.vram()); // start the pure path from current VRAM
+                                mode = Mode::Pure;
+                            }
+                            V::Key1 | V::Key2 | V::Key3 | V::Key4 | V::Key5 => {
+                                let ns = match vk {
+                                    V::Key1 => 1,
+                                    V::Key2 => 2,
+                                    V::Key3 => 3,
+                                    V::Key4 => 4,
+                                    _ => 5,
+                                };
+                                if ns != scale {
+                                    scale = ns;
+                                    if mode != Mode::Software {
+                                        let mut r = HwRenderer::new(scale);
+                                        if mode == Mode::Pure {
+                                            r.seed(psx.bus.gpu.vram());
+                                        }
+                                        hw = Some(r);
+                                    }
+                                }
+                            }
+                            _ => changed = false,
+                        }
+                        if changed {
+                            window.set_title(&title(mode, scale));
+                        }
                     }
                     if let Some(mask) = pad_mask(vk) {
                         psx.set_button(mask, pressed);
@@ -167,12 +235,20 @@ pub fn run(source: Source, hw_scale: u32, pure: bool) -> Result<(), BoxErr> {
                 *control_flow = ControlFlow::WaitUntil(next_frame);
             }
             Event::RedrawRequested(_) => {
+                psx.bus.gpu.capture = mode != Mode::Software;
                 // advance exactly one emulated frame and get its video
-                let (data, w, h): (Vec<u8>, usize, usize) = if let Some(r) = &mut hw_renderer {
-                    // hardware path: capture primitives (the software rasterizer
-                    // keeps VRAM current), then rasterize them on the GPU.
+                let (data, w, h): (Vec<u8>, usize, usize) = if mode == Mode::Software {
+                    let frame = match &source {
+                        Source::Cube => {
+                            render_cube(&mut psx, angle);
+                            angle += 0.03;
+                            psx.bus.gpu.get_rgba()
+                        }
+                        _ => psx.run_frame(),
+                    };
+                    (frame.data, frame.width, frame.height)
+                } else {
                     psx.bus.gpu.prims.clear();
-                    psx.bus.gpu.capture = true;
                     match &source {
                         Source::Cube => {
                             render_cube(&mut psx, angle);
@@ -183,21 +259,12 @@ pub fn run(source: Source, hw_scale: u32, pure: bool) -> Result<(), BoxErr> {
                         }
                     }
                     let disp = psx.bus.gpu.display_rect();
-                    if pure {
+                    let r = hw.as_mut().unwrap();
+                    if mode == Mode::Pure {
                         r.render_pure(&psx.bus.gpu.prims, disp)
                     } else {
                         r.render(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram())
                     }
-                } else {
-                    let frame = match &source {
-                        Source::Cube => {
-                            render_cube(&mut psx, angle);
-                            angle += 0.03;
-                            psx.bus.gpu.get_rgba()
-                        }
-                        _ => psx.run_frame(),
-                    };
-                    (frame.data, frame.width, frame.height)
                 };
 
                 // synthesize this frame's audio and queue it

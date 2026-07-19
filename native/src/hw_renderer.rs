@@ -616,6 +616,27 @@ impl HwRenderer {
         self.queue.submit(std::iter::once(enc.finish()));
     }
 
+    /// Load a full VRAM snapshot onto the GPU and paint the persistent display
+    /// target from it. Lets the pure path be switched on mid-run (it then
+    /// accumulates from this state instead of starting empty).
+    pub fn seed(&mut self, vram: &[u16]) {
+        let bytes: Vec<u8> = vram.iter().flat_map(|w| w.to_le_bytes()).collect();
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.vram_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes,
+            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(VRAM_W * 2), rows_per_image: Some(VRAM_H) },
+            wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
+        );
+        let (verts, params, draws) = flatten(&[], true);
+        self.draw_frame(&verts, &params, &draws, true, true);
+        self.initialized = true;
+    }
+
     /// Advance the persistent display target by one frame without reading it back
     /// (used to accumulate drawn content across frames headlessly).
     pub fn accumulate(&mut self, ops: &[HwPrim]) {

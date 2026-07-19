@@ -183,32 +183,49 @@ fn boot(args: &[String]) {
     eprintln!("wrote {out} ({}x{})", frame.width, frame.height);
 }
 
-/// Boot a BIOS headless, then render one more frame through the *hardware*
-/// renderer (exactly what the live --hw-boot window does per frame) and write a
-/// PNG — used to verify VRAM persistence (a static screen must not go black).
-///   psx --hw-boot-png <bios.bin> [steps] [out.png]
+/// Boot a BIOS (optionally a disc) headless, then render one more frame through
+/// the *hardware* renderer at an internal-resolution multiplier — used to view a
+/// booted game upscaled, and to verify VRAM persistence.
+///   psx --hw-boot-png <bios.bin> [disc|-] [steps] [scale] [out.png]
 fn hw_boot(args: &[String]) {
     let bios = fs::read(&args[0]).unwrap_or_else(|e| {
         eprintln!("cannot read {}: {e}", args[0]);
         std::process::exit(2);
     });
-    let steps: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60_000_000);
-    let out = args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/hw_boot.png");
+    let disc_arg = args.get(1).map(|s| s.as_str()).unwrap_or("-");
+    let steps: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(60_000_000);
+    let scale: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let out = args.get(4).map(|s| s.as_str()).unwrap_or("/tmp/hw_boot.png");
 
     let mut psx = Psx::new();
     psx.load_bios(&bios);
+    if disc_arg != "-" {
+        let bytes = fs::read(disc_arg).unwrap_or_else(|e| {
+            eprintln!("cannot read {disc_arg}: {e}");
+            std::process::exit(2);
+        });
+        eprintln!("disc: {} sectors", bytes.len() / 2352);
+        psx.load_disc(Disc::new(bytes));
+    }
     for _ in 0..steps {
         psx.step();
     }
-    // one more frame with capture on, then hardware-render it
-    psx.bus.gpu.prims.clear();
+    // Advance frames until we catch one where the game is actively drawing a 3D
+    // scene (some frames — pauses, "game over" — redraw nothing and rely on the
+    // persistent framebuffer, which would give us nothing to upscale).
     psx.bus.gpu.capture = true;
-    psx.run_frame();
+    for _ in 0..600 {
+        psx.bus.gpu.prims.clear();
+        psx.run_frame();
+        if psx.bus.gpu.prims.len() > 300 {
+            break;
+        }
+    }
     let disp = psx.bus.gpu.display_rect();
-    eprintln!("captured {} primitives in the post-boot frame", psx.bus.gpu.prims.len());
-    let (rgba, w, h) = hw_renderer::render_once(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram(), 1);
+    eprintln!("final PC = 0x{:08x}, captured {} primitives", psx.cpu.pc, psx.bus.gpu.prims.len());
+    let (rgba, w, h) = hw_renderer::render_once(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram(), scale);
     fs::write(out, encode_png(&rgba, w, h)).unwrap();
-    eprintln!("wrote {out} ({w}x{h})");
+    eprintln!("wrote {out} ({w}x{h}, {scale}x)");
 }
 
 /// Render the cube through the hardware renderer at an internal-resolution

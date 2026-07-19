@@ -21,7 +21,8 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--tty") => run_tty(args.get(2).map(|s| s.as_str())),
         Some("--png") => screenshot(&args[2..]),
-        Some("--boot") => boot(&args[2..]),
+        Some("--boot") => boot_window(&args[2..]),
+        Some("--boot-png") => boot(&args[2..]),
         Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
         Some("--hw-compare") => hw_compare(args.get(2).map(|s| s.as_str())),
         Some("--cube") => shell::run(shell::Source::Cube).unwrap_or_else(fail),
@@ -29,7 +30,17 @@ fn main() {
             shell::run(shell::Source::Exe(path.to_string())).unwrap_or_else(fail)
         }
         _ => {
-            eprintln!("usage: psx <file.exe> | --cube | --tty <file.exe> | --png <out> <cube|file.exe> [frames]");
+            eprintln!(
+                "usage:\n  \
+                 psx <file.exe>                 run a PS-EXE in a window\n  \
+                 psx --cube                     rotating-cube demo (window)\n  \
+                 psx --boot <bios> [disc]       boot a BIOS/disc in a window\n  \
+                 psx --tty <file.exe>           headless: stream BIOS-TTY output\n  \
+                 psx --png <out> <cube|exe>     headless: software screenshot\n  \
+                 psx --hw-png <out>             headless: hardware-rendered cube\n  \
+                 psx --hw-compare <out>         headless: software | hardware\n  \
+                 psx --boot-png <bios> [disc|-] [steps] [out]   headless boot screenshot"
+            );
             std::process::exit(2);
         }
     }
@@ -101,9 +112,21 @@ fn run_tty(path: Option<&str>) {
     eprintln!("\n--- {steps} steps{} ---", if hang { ", hang" } else { "" });
 }
 
+/// Boot a real BIOS (optionally with a disc) live in the native window.
+///   psx --boot <bios.bin> [disc.bin]
+fn boot_window(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("usage: psx --boot <bios.bin> [disc.bin]");
+        std::process::exit(2);
+    }
+    let bios = args[0].clone();
+    let disc = args.get(1).filter(|s| s.as_str() != "-").cloned();
+    shell::run(shell::Source::Boot { bios, disc }).unwrap_or_else(fail);
+}
+
 /// Boot a real BIOS (optionally with a disc) for N steps, then screenshot the
-/// display and report how far the boot got. Mirrors tools/boot-cd.js.
-///   psx --boot <bios.bin> [disc.bin|-] [steps] [out.png]
+/// display and report how far the boot got — headless. Mirrors tools/boot-cd.js.
+///   psx --boot-png <bios.bin> [disc.bin|-] [steps] [out.png]
 fn boot(args: &[String]) {
     if args.is_empty() {
         eprintln!("usage: psx --boot <bios.bin> [disc.bin|-] [steps] [out.png]");

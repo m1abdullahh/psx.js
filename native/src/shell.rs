@@ -10,6 +10,7 @@
 
 use pixels::{Pixels, SurfaceTexture};
 use psx::demo::render_cube;
+use psx::disc::Disc;
 use psx::exe::DEFAULT_SP;
 use psx::psx::Psx;
 use psx::sio::pad;
@@ -21,6 +22,7 @@ use winit::window::WindowBuilder;
 pub enum Source {
     Cube,
     Exe(String),
+    Boot { bios: String, disc: Option<String> },
 }
 
 type BoxErr = Box<dyn std::error::Error>;
@@ -34,9 +36,20 @@ pub fn run(source: Source) -> Result<(), BoxErr> {
         .build(&event_loop)?;
 
     let mut psx = Psx::new();
-    if let Source::Exe(path) = &source {
-        let bytes = std::fs::read(path)?;
-        psx.load_exe(&bytes, DEFAULT_SP);
+    match &source {
+        Source::Exe(path) => {
+            let bytes = std::fs::read(path)?;
+            psx.load_exe(&bytes, DEFAULT_SP);
+        }
+        Source::Boot { bios, disc } => {
+            psx.load_bios(&std::fs::read(bios)?);
+            if let Some(d) = disc {
+                let bytes = std::fs::read(d)?;
+                eprintln!("disc: {} sectors", bytes.len() / 2352);
+                psx.load_disc(Disc::new(bytes));
+            }
+        }
+        Source::Cube => {}
     }
     let mut angle = 0.6f64;
 
@@ -81,7 +94,8 @@ pub fn run(source: Source) -> Result<(), BoxErr> {
                         angle += 0.03;
                         psx.bus.gpu.get_rgba()
                     }
-                    Source::Exe(_) => psx.run_frame(),
+                    // Exe and Boot both advance the emulator one frame per redraw
+                    _ => psx.run_frame(),
                 };
                 if frame.width as u32 != bw || frame.height as u32 != bh {
                     bw = frame.width as u32;

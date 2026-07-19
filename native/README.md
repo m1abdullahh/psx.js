@@ -27,8 +27,8 @@ The `psx` binary additionally uses `winit` + `pixels` (window/present) and wgpu
 cargo run --release -- --cube            # rotating-cube demo
 cargo run --release -- path/to/game.exe  # sideload a PS-EXE
 
-# Boot a real BIOS (supply your own dump), optionally with a disc:
-cargo run --release -- --boot SCPH1001.BIN            # BIOS logo
+# Boot a real BIOS (supply your own dump), optionally with a disc — live window:
+cargo run --release -- --boot SCPH1001.BIN            # BIOS boot -> logo
 cargo run --release -- --boot SCPH1001.BIN game.bin   # boot a disc
 
 # Headless (no window):
@@ -36,6 +36,7 @@ cargo run --release -- --tty test.exe                # stream BIOS-TTY output
 cargo run --release -- --png out.png cube            # software screenshot
 cargo run --release -- --hw-png out.png              # hardware-rendered cube
 cargo run --release -- --hw-compare out.png          # software | hardware
+cargo run --release -- --boot-png SCPH1001.BIN - 60000000 out.png  # boot screenshot
 ```
 
 Window controls: arrows = D-pad, `X`/`Z`/`S`/`A` = ✕/▢/◯/△, `Enter` = Start,

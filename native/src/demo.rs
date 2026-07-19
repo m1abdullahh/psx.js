@@ -98,3 +98,123 @@ pub fn render_cube(psx: &mut Psx, angle: f64) {
         gp0_tri(psx, &p, color);
     }
 }
+
+/// A self-contained texture-mapping demo: upload a 64x64 15-bit texture into
+/// VRAM, then draw it on a quad. Exercises the CPU→VRAM transfer, texpage
+/// selection, and textured rasterization — the path the hardware renderer's
+/// CLUT/texture sampling is validated against.
+pub fn render_textured_quad(psx: &mut Psx) {
+    let g = &mut psx.bus.gpu;
+
+    // draw area = whole display, offset 0, background fill (dark grey)
+    g.write_gp0((0xe3 << 24) | 0);
+    g.write_gp0((0xe4 << 24) | (319 | (239 << 10)));
+    g.write_gp0((0xe5 << 24) | 0);
+    g.write_gp0(0x0220_2020);
+    g.write_gp0(pack16(0, 0));
+    g.write_gp0(pack16(320, 240));
+
+    // Build a 64x64 15-bit texture: a red/green gradient with a white 16px grid.
+    let mut pixels = [0u16; 64 * 64];
+    for ty in 0..64usize {
+        for tx in 0..64usize {
+            let c = if tx % 16 == 0 || ty % 16 == 0 {
+                0x7fff // white grid line
+            } else {
+                let r5 = ((tx / 2) & 0x1f) as u16;
+                let g5 = ((ty / 2) & 0x1f) as u16;
+                let b5 = 8u16; // constant blue tint (keeps every texel non-zero)
+                r5 | (g5 << 5) | (b5 << 10)
+            };
+            pixels[ty * 64 + tx] = c;
+        }
+    }
+    // upload to VRAM at texture page (512, 0)
+    g.write_gp0(0xa0 << 24);
+    g.write_gp0(pack16(512, 0));
+    g.write_gp0(pack16(64, 64));
+    for i in 0..(64 * 64 / 2) {
+        let lo = pixels[i * 2] as u32;
+        let hi = pixels[i * 2 + 1] as u32;
+        g.write_gp0(lo | (hi << 16));
+    }
+
+    // textured quad (raw, opaque): page x=512 -> bits 0..3 = 8, 15-bit depth = 2<<7
+    let tpage = 8u32 | (2 << 7);
+    g.write_gp0(0x2d00_0000); // raw textured quad; color word ignored
+    g.write_gp0(pack16(80, 60));
+    g.write_gp0(0); // uv0 = (0,0), clut = 0
+    g.write_gp0(pack16(240, 60));
+    g.write_gp0(63 | (tpage << 16)); // uv1 = (63,0), texpage
+    g.write_gp0(pack16(80, 180));
+    g.write_gp0(0 | (63 << 8)); // uv2 = (0,63)
+    g.write_gp0(pack16(240, 180));
+    g.write_gp0(63 | (63 << 8)); // uv3 = (63,63)
+}
+
+/// A 4-bit **palettized** (CLUT) texture demo — the format most PSX games use.
+/// Uploads a 16-colour palette + a 4-bit indexed texture, then draws it. This is
+/// the path that exercises the fragment shader's CLUT lookup.
+pub fn render_clut_quad(psx: &mut Psx) {
+    let g = &mut psx.bus.gpu;
+
+    g.write_gp0((0xe3 << 24) | 0);
+    g.write_gp0((0xe4 << 24) | (319 | (239 << 10)));
+    g.write_gp0((0xe5 << 24) | 0);
+    g.write_gp0(0x0220_2020);
+    g.write_gp0(pack16(0, 0));
+    g.write_gp0(pack16(320, 240));
+
+    // 16-entry palette (15-bit BGR555), none zero (0 = transparent).
+    let palette: [u16; 16] = [
+        0x001f, 0x03e0, 0x7c00, 0x03ff, 0x7c1f, 0x7fe0, 0x7fff, 0x0210,
+        0x0200, 0x4000, 0x021f, 0x421f, 0x43e0, 0x7c10, 0x1084, 0x2108,
+    ];
+    // upload palette to VRAM at (512, 256): 16 pixels wide, 1 tall -> 8 words
+    g.write_gp0(0xa0 << 24);
+    g.write_gp0(pack16(512, 256));
+    g.write_gp0(pack16(16, 1));
+    for i in 0..8 {
+        let lo = palette[i * 2] as u32;
+        let hi = palette[i * 2 + 1] as u32;
+        g.write_gp0(lo | (hi << 16));
+    }
+
+    // 64x64 4-bit indexed texture: a 4x4 grid of the 16 palette colours.
+    // Packed 4 texels per 16-bit VRAM word -> 16 words per row, 64 rows. Each
+    // 32-bit CPU->VRAM transfer word carries two 16-bit VRAM words.
+    let mut tex_words = [0u16; 16 * 64];
+    for ty in 0..64usize {
+        for wx in 0..16usize {
+            let mut word = 0u16;
+            for k in 0..4usize {
+                let tx = wx * 4 + k;
+                let idx = ((tx / 16) + (ty / 16) * 4) as u16 & 0xf;
+                word |= idx << (k * 4);
+            }
+            tex_words[ty * 16 + wx] = word;
+        }
+    }
+    g.write_gp0(0xa0 << 24);
+    g.write_gp0(pack16(512, 0));
+    g.write_gp0(pack16(16, 64));
+    for i in 0..(16 * 64 / 2) {
+        let lo = tex_words[i * 2] as u32;
+        let hi = tex_words[i * 2 + 1] as u32;
+        g.write_gp0(lo | (hi << 16));
+    }
+
+    // textured quad (raw, opaque): page x=512 -> 8, 4-bit depth = 0.
+    let tpage = 8u32; // depth bits (7..6) = 0 -> 4-bit CLUT
+    // CLUT at (512,256): clut_x=512 -> (clut&0x3f)=32; clut_y=256 -> (clut>>6)=256.
+    let clut = 32u32 | (256 << 6);
+    g.write_gp0(0x2d00_0000);
+    g.write_gp0(pack16(80, 60));
+    g.write_gp0(0 | (clut << 16)); // uv0 = (0,0), CLUT
+    g.write_gp0(pack16(240, 60));
+    g.write_gp0(63 | (tpage << 16)); // uv1 = (63,0), texpage
+    g.write_gp0(pack16(80, 180));
+    g.write_gp0(0 | (63 << 8)); // uv2 = (0,63)
+    g.write_gp0(pack16(240, 180));
+    g.write_gp0(63 | (63 << 8)); // uv3 = (63,63)
+}

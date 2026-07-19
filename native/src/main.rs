@@ -6,7 +6,7 @@
 //   psx --png <out> <target> [frames]
 //                            headless screenshot; target = "cube" or a .exe path
 
-use psx::demo::render_cube;
+use psx::demo::{render_clut_quad, render_cube, render_textured_quad};
 use psx::disc::Disc;
 use psx::exe::DEFAULT_SP;
 use psx::png::encode_png;
@@ -24,7 +24,9 @@ fn main() {
         Some("--boot") => boot_window(&args[2..]),
         Some("--boot-png") => boot(&args[2..]),
         Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
-        Some("--hw-compare") => hw_compare(args.get(2).map(|s| s.as_str())),
+        Some("--hw-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/cube_compare.png"), |p| render_cube(p, 0.6)),
+        Some("--tex-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/tex_compare.png"), render_textured_quad),
+        Some("--clut-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/clut_compare.png"), render_clut_quad),
         Some("--cube") => shell::run(shell::Source::Cube).unwrap_or_else(fail),
         Some(path) if !path.starts_with("--") => {
             shell::run(shell::Source::Exe(path.to_string())).unwrap_or_else(fail)
@@ -182,25 +184,24 @@ fn hw_screenshot(out: Option<&str>) {
     let prims = psx.bus.gpu.prims.clone();
     let disp = psx.bus.gpu.display_rect();
     eprintln!("captured {} primitives; rendering on GPU…", prims.len());
-    let (rgba, w, h) = hw_renderer::render(&prims, disp);
+    let (rgba, w, h) = hw_renderer::render(&prims, disp, psx.bus.gpu.vram());
     let png = encode_png(&rgba, w, h);
     fs::write(out, &png).unwrap();
     eprintln!("wrote {out} ({w}x{h}, {} bytes)", png.len());
 }
 
-/// Render the cube both ways and stitch them side by side (software | hardware)
+/// Render a scene both ways and stitch them side by side (software | hardware)
 /// to show the two backends agree.
-fn hw_compare(out: Option<&str>) {
-    let out = out.unwrap_or("/tmp/cube_compare.png");
-
+fn compare(out: &str, render_fn: impl Fn(&mut Psx)) {
     let mut sw = Psx::new();
-    render_cube(&mut sw, 0.6);
+    render_fn(&mut sw);
     let f_sw = sw.bus.gpu.get_rgba();
 
     let mut hw = Psx::new();
     hw.bus.gpu.capture = true;
-    render_cube(&mut hw, 0.6);
-    let (rgba_hw, w, h) = hw_renderer::render(&hw.bus.gpu.prims.clone(), hw.bus.gpu.display_rect());
+    render_fn(&mut hw);
+    let prims = hw.bus.gpu.prims.clone();
+    let (rgba_hw, w, h) = hw_renderer::render(&prims, hw.bus.gpu.display_rect(), hw.bus.gpu.vram());
 
     let (cw, ch) = (f_sw.width, f_sw.height);
     assert_eq!((w, h), (cw, ch));

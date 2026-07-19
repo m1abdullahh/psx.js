@@ -83,8 +83,8 @@ pub struct Frame {
     pub height: usize,
 }
 
-/// A captured GPU vertex (VRAM-space position + PSX vertex color channels), for
-/// the hardware renderer to rasterize on the GPU.
+/// A captured GPU vertex (VRAM-space position, PSX vertex color channels, and
+/// texture coords), for the hardware renderer to rasterize on the GPU.
 #[derive(Clone, Copy)]
 pub struct HwVert {
     pub x: i32,
@@ -92,16 +92,31 @@ pub struct HwVert {
     pub r: u8,
     pub g: u8,
     pub b: u8,
+    pub u: i32,
+    pub v: i32,
+}
+
+/// Per-primitive texture state captured for a textured triangle: everything the
+/// fragment shader needs to sample VRAM and do the CLUT (palette) lookup.
+#[derive(Clone, Copy)]
+pub struct TexParams {
+    pub texpage: [i32; 2],  // texture page origin in VRAM (x, y)
+    pub clut: [i32; 2],     // CLUT origin in VRAM (x, y)
+    pub win_mask: [i32; 2], // texture-window mask (x, y)
+    pub win_off: [i32; 2],  // texture-window offset (x, y)
+    pub depth: u32,         // 0 = 4-bit CLUT, 1 = 8-bit CLUT, 2/3 = 15-bit direct
+    pub raw: bool,          // texture shown as-is (no vertex-color modulation)
+    pub semi: bool,         // semi-transparent
+    pub semi_mode: u32,     // blend equation (0..3)
 }
 
 /// A captured drawing primitive. When `Gpu::capture` is on, primitives are
 /// recorded here (in addition to being software-rasterized) so a wgpu backend
-/// can replay them. Textured primitives are not yet captured with texture data —
-/// only flat/gouraud color, enough to drive the untextured demo path.
+/// can replay them.
 #[derive(Clone, Copy)]
 pub enum HwPrim {
     Fill { x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8 },
-    Tri { v: [HwVert; 3], clip: [i32; 4] },
+    Tri { v: [HwVert; 3], clip: [i32; 4], tex: Option<TexParams> },
 }
 
 pub struct Gpu {
@@ -480,10 +495,32 @@ impl Gpu {
         let opts = PolyOpts { tex, gou, semi, raw, clut };
         if self.capture {
             let clip = [self.draw_x0, self.draw_y0, self.draw_x1, self.draw_y1];
-            let hv = |v: &Vertex| HwVert { x: v.x, y: v.y, r: v.r as u8, g: v.g as u8, b: v.b as u8 };
-            self.prims.push(HwPrim::Tri { v: [hv(&vlist[0]), hv(&vlist[1]), hv(&vlist[2])], clip });
+            let hv = |v: &Vertex| HwVert {
+                x: v.x,
+                y: v.y,
+                r: v.r as u8,
+                g: v.g as u8,
+                b: v.b as u8,
+                u: v.u,
+                v: v.v,
+            };
+            let texp = if tex {
+                Some(TexParams {
+                    texpage: [self.tex_page_x, self.tex_page_y],
+                    clut: [((clut & 0x3f) * 16) as i32, ((clut >> 6) & 0x1ff) as i32],
+                    win_mask: [self.tex_win_mask_x, self.tex_win_mask_y],
+                    win_off: [self.tex_win_off_x, self.tex_win_off_y],
+                    depth: self.tex_depth,
+                    raw,
+                    semi,
+                    semi_mode: self.semi_mode,
+                })
+            } else {
+                None
+            };
+            self.prims.push(HwPrim::Tri { v: [hv(&vlist[0]), hv(&vlist[1]), hv(&vlist[2])], clip, tex: texp });
             if verts == 4 {
-                self.prims.push(HwPrim::Tri { v: [hv(&vlist[1]), hv(&vlist[2]), hv(&vlist[3])], clip });
+                self.prims.push(HwPrim::Tri { v: [hv(&vlist[1]), hv(&vlist[2]), hv(&vlist[3])], clip, tex: texp });
             }
         }
         self.fill_triangle(vlist[0], vlist[1], vlist[2], opts);

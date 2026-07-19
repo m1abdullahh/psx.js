@@ -1,46 +1,165 @@
-//! Hardware renderer (first backend): rasterize captured PSX primitives on the
-//! GPU via wgpu (Metal on macOS / D3D12 on Windows), offscreen, and read the
-//! result back. This is the seed of the full hardware renderer — it currently
-//! handles flat/gouraud triangles and fills (the untextured demo path); textured
-//! primitives, CLUT sampling, the PSX blend modes, and native-resolution VRAM
-//! coherency are the next layers.
+//! Hardware renderer: rasterize captured PSX primitives on the GPU via wgpu
+//! (Metal on macOS / D3D12 on Windows), offscreen.
 //!
-//! It renders into a 1024x512 color target (VRAM space), one draw call per
-//! primitive in submission order (painter's algorithm — the PSX has no
-//! z-buffer), with a scissor rect per triangle for the draw-area clip. Runs
-//! entirely headless (no window/surface), so it's validated by reading pixels
-//! back and diffing against the software rasterizer.
+//! VRAM is uploaded as an integer texture (`r16uint`) that the fragment shader
+//! samples directly, doing the PSX texture decode — 4-bit / 8-bit CLUT (palette)
+//! lookups and 15-bit direct — entirely on the GPU. Per-primitive state (texture
+//! page, CLUT, texture window, depth, draw-area clip, flags) lives in a storage
+//! buffer indexed by a per-vertex primitive id, so the whole frame draws in one
+//! call; the draw-area clip is enforced by discarding fragments in the shader.
+//!
+//! Runs headless (no window/surface); validated by reading the target back and
+//! comparing against the software rasterizer. Not yet handled: the semi-
+//! transparency blend equations (flag captured, rendered opaque for now) and
+//! mid-frame render-to-texture (VRAM is snapshotted once per render).
 
 use pixels::wgpu;
-use psx::gpu::HwPrim;
+use psx::gpu::{HwPrim, TexParams};
 
 const VRAM_W: u32 = 1024;
 const VRAM_H: u32 = 512;
 
 const SHADER: &str = r#"
+struct Prim {
+    clip: vec4<i32>,      // x0, y0, x1, y1 (inclusive)
+    texpage: vec2<i32>,
+    clut: vec2<i32>,
+    win_mask: vec2<i32>,
+    win_off: vec2<i32>,
+    depth: u32,           // 0=4bit CLUT, 1=8bit CLUT, else 15bit direct
+    flags: u32,           // bit0 textured, bit1 raw, bit2 semi
+    semi_mode: u32,
+    _pad: u32,
+};
+
+@group(0) @binding(0) var vram: texture_2d<u32>;
+@group(0) @binding(1) var<storage, read> prims: array<Prim>;
+
 struct VSOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) prim_idx: u32,
 };
 
 @vertex
-fn vs(@location(0) pos: vec2<f32>, @location(1) color: vec3<f32>) -> VSOut {
+fn vs(@location(0) pos: vec2<f32>, @location(1) color: vec3<f32>,
+      @location(2) uv: vec2<f32>, @location(3) prim_idx: u32) -> VSOut {
     var o: VSOut;
-    // pos is in VRAM pixel coords (x: 0..1024, y: 0..512) -> NDC, y flipped.
+    // VRAM pixel coords (x: 0..1024, y: 0..512) -> NDC, y flipped.
     o.pos = vec4<f32>(pos.x / 512.0 - 1.0, 1.0 - pos.y / 256.0, 0.0, 1.0);
     o.color = color;
+    o.uv = uv;
+    o.prim_idx = prim_idx;
     return o;
+}
+
+fn vram_load(x: i32, y: i32) -> u32 {
+    return textureLoad(vram, vec2<i32>(x & 1023, y & 511), 0).r;
 }
 
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color, 1.0);
+    let p = prims[in.prim_idx];
+
+    // draw-area clip
+    let px = i32(floor(in.pos.x));
+    let py = i32(floor(in.pos.y));
+    if (px < p.clip.x || px > p.clip.z || py < p.clip.y || py > p.clip.w) {
+        discard;
+    }
+
+    var rgb = in.color;
+    if ((p.flags & 1u) != 0u) {
+        var u = i32(in.uv.x) & 0xff;
+        var v = i32(in.uv.y) & 0xff;
+        u = (u & ~p.win_mask.x) | (p.win_off.x & p.win_mask.x);
+        v = (v & ~p.win_mask.y) | (p.win_off.y & p.win_mask.y);
+
+        var texel: u32;
+        if (p.depth == 0u) {
+            let word = vram_load(p.texpage.x + (u >> 2u), p.texpage.y + v);
+            let idx = (word >> (u32(u & 3) * 4u)) & 0xfu;
+            texel = vram_load(p.clut.x + i32(idx), p.clut.y);
+        } else if (p.depth == 1u) {
+            let word = vram_load(p.texpage.x + (u >> 1u), p.texpage.y + v);
+            let idx = (word >> (u32(u & 1) * 8u)) & 0xffu;
+            texel = vram_load(p.clut.x + i32(idx), p.clut.y);
+        } else {
+            texel = vram_load(p.texpage.x + u, p.texpage.y + v);
+        }
+
+        // color 0 = fully transparent
+        if (texel == 0u) {
+            discard;
+        }
+        let tr = f32((texel & 0x1fu) << 3u);
+        let tg = f32(((texel >> 5u) & 0x1fu) << 3u);
+        let tb = f32(((texel >> 10u) & 0x1fu) << 3u);
+        if ((p.flags & 2u) != 0u) {
+            rgb = vec3<f32>(tr, tg, tb) / 255.0; // raw
+        } else {
+            // modulate: min(255, texChannel * vertexColor / 128)
+            let m = vec3<f32>(tr, tg, tb) * (in.color * 255.0) / 128.0;
+            rgb = min(m, vec3<f32>(255.0)) / 255.0;
+        }
+    }
+    return vec4<f32>(rgb, 1.0);
 }
 "#;
 
-/// Render the captured primitives and return the RGBA bytes of the display
-/// window `[x, y, w, h]`, along with its width and height.
-pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
+fn push_f32(b: &mut Vec<u8>, x: f32) {
+    b.extend_from_slice(&x.to_le_bytes());
+}
+fn push_i32(b: &mut Vec<u8>, x: i32) {
+    b.extend_from_slice(&x.to_le_bytes());
+}
+fn push_u32(b: &mut Vec<u8>, x: u32) {
+    b.extend_from_slice(&x.to_le_bytes());
+}
+
+fn push_vert(b: &mut Vec<u8>, x: f32, y: f32, col: [f32; 3], u: f32, v: f32, idx: u32) {
+    push_f32(b, x);
+    push_f32(b, y);
+    push_f32(b, col[0]);
+    push_f32(b, col[1]);
+    push_f32(b, col[2]);
+    push_f32(b, u);
+    push_f32(b, v);
+    push_u32(b, idx);
+}
+
+fn emit_params(b: &mut Vec<u8>, clip: [i32; 4], tex: Option<&TexParams>) {
+    for c in clip {
+        push_i32(b, c);
+    }
+    match tex {
+        Some(t) => {
+            push_i32(b, t.texpage[0]);
+            push_i32(b, t.texpage[1]);
+            push_i32(b, t.clut[0]);
+            push_i32(b, t.clut[1]);
+            push_i32(b, t.win_mask[0]);
+            push_i32(b, t.win_mask[1]);
+            push_i32(b, t.win_off[0]);
+            push_i32(b, t.win_off[1]);
+            push_u32(b, t.depth);
+            let flags = 1u32 | if t.raw { 2 } else { 0 } | if t.semi { 4 } else { 0 };
+            push_u32(b, flags);
+            push_u32(b, t.semi_mode);
+            push_u32(b, 0);
+        }
+        None => {
+            for _ in 0..12 {
+                push_u32(b, 0); // texpage..semi_mode + pad, flags=0 (untextured)
+            }
+        }
+    }
+}
+
+/// Render the captured primitives (sampling `vram` for textures) and return the
+/// RGBA bytes of the display window `[x, y, w, h]`, plus its width and height.
+pub fn render(prims: &[HwPrim], disp: [i32; 4], vram: &[u16]) -> (Vec<u8>, usize, usize) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::all(),
         ..Default::default()
@@ -63,7 +182,7 @@ pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
 
     // Color target = full VRAM (1024x512).
     let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("vram-target"),
+        label: Some("target"),
         size: wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
@@ -74,13 +193,122 @@ pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
     });
     let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
+    // VRAM as a sampled integer texture (r16uint).
+    let vram_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("vram"),
+        size: wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R16Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let vram_bytes: Vec<u8> = vram.iter().flat_map(|w| w.to_le_bytes()).collect();
+    queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture: &vram_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &vram_bytes,
+        wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(VRAM_W * 2), rows_per_image: Some(VRAM_H) },
+        wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
+    );
+    let vram_view = vram_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // Flatten primitives -> vertex buffer + per-primitive params storage buffer.
+    let mut verts: Vec<u8> = Vec::new();
+    let mut params: Vec<u8> = Vec::new();
+    let mut prim_count = 0u32;
+    let mut vert_count = 0u32;
+    for prim in prims {
+        let idx = prim_count;
+        match *prim {
+            HwPrim::Fill { x, y, w, h, r, g, b } => {
+                emit_params(&mut params, [0, 0, (VRAM_W - 1) as i32, (VRAM_H - 1) as i32], None);
+                let col = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
+                let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+                for (vx, vy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)] {
+                    push_vert(&mut verts, vx, vy, col, 0.0, 0.0, idx);
+                    vert_count += 1;
+                }
+            }
+            HwPrim::Tri { v, clip, tex } => {
+                emit_params(&mut params, clip, tex.as_ref());
+                for hv in &v {
+                    let col = [hv.r as f32 / 255.0, hv.g as f32 / 255.0, hv.b as f32 / 255.0];
+                    push_vert(&mut verts, hv.x as f32, hv.y as f32, col, hv.u as f32, hv.v as f32, idx);
+                    vert_count += 1;
+                }
+            }
+        }
+        prim_count += 1;
+    }
+    if params.is_empty() {
+        emit_params(&mut params, [0, 0, 0, 0], None); // never drawn; keeps the buffer non-empty
+    }
+    if verts.is_empty() {
+        push_vert(&mut verts, 0.0, 0.0, [0.0, 0.0, 0.0], 0.0, 0.0, 0);
+    }
+
+    let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("verts"),
+        size: verts.len() as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&vbuf, 0, &verts);
+    let pbuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("prim-params"),
+        size: params.len() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&pbuf, 0, &params);
+
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bg"),
+        layout: &bgl,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&vram_view) },
+            wgpu::BindGroupEntry { binding: 1, resource: pbuf.as_entire_binding() },
+        ],
+    });
+
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("psx-hw-shader"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
-        bind_group_layouts: &[],
+        bind_group_layouts: &[&bgl],
         push_constant_ranges: &[],
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -90,11 +318,13 @@ pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
             module: &shader,
             entry_point: "vs",
             buffers: &[wgpu::VertexBufferLayout {
-                array_stride: 5 * 4,
+                array_stride: 32,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &[
                     wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
                     wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 8, shader_location: 1 },
+                    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 20, shader_location: 2 },
+                    wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 28, shader_location: 3 },
                 ],
             }],
         },
@@ -117,51 +347,6 @@ pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
         multiview: None,
     });
 
-    // Flatten primitives into a vertex buffer + a per-primitive draw list.
-    let mut verts: Vec<f32> = Vec::new();
-    let mut draws: Vec<(u32, u32, [u32; 4])> = Vec::new(); // (first_vertex, count, scissor x,y,w,h)
-    let push = |verts: &mut Vec<f32>, x: f32, y: f32, r: f32, g: f32, b: f32| {
-        verts.extend_from_slice(&[x, y, r, g, b]);
-    };
-    let full = [0u32, 0, VRAM_W, VRAM_H];
-    for prim in prims {
-        match *prim {
-            HwPrim::Fill { x, y, w, h, r, g, b } => {
-                let (fr, fg, fb) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-                let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
-                let start = (verts.len() / 5) as u32;
-                push(&mut verts, x0, y0, fr, fg, fb);
-                push(&mut verts, x1, y0, fr, fg, fb);
-                push(&mut verts, x0, y1, fr, fg, fb);
-                push(&mut verts, x1, y0, fr, fg, fb);
-                push(&mut verts, x1, y1, fr, fg, fb);
-                push(&mut verts, x0, y1, fr, fg, fb);
-                draws.push((start, 6, full));
-            }
-            HwPrim::Tri { v, clip } => {
-                let start = (verts.len() / 5) as u32;
-                for hv in &v {
-                    push(&mut verts, hv.x as f32, hv.y as f32, hv.r as f32 / 255.0, hv.g as f32 / 255.0, hv.b as f32 / 255.0);
-                }
-                let sx = clip[0].clamp(0, VRAM_W as i32) as u32;
-                let sy = clip[1].clamp(0, VRAM_H as i32) as u32;
-                let sw = ((clip[2] - clip[0] + 1).max(0) as u32).min(VRAM_W - sx);
-                let sh = ((clip[3] - clip[1] + 1).max(0) as u32).min(VRAM_H - sy);
-                draws.push((start, 3, [sx, sy, sw, sh]));
-            }
-        }
-    }
-
-    let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("verts"),
-        size: (verts.len() * 4).max(4) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let vbytes: Vec<u8> = verts.iter().flat_map(|f| f.to_le_bytes()).collect();
-    queue.write_buffer(&vbuf, 0, &vbytes);
-
-    // Readback buffer (bytes_per_row = 1024*4 = 4096, already 256-aligned).
     let bpr = VRAM_W * 4;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
@@ -177,22 +362,14 @@ pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &target_view,
                 resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: true,
-                },
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: true },
             })],
             depth_stencil_attachment: None,
         });
         rp.set_pipeline(&pipeline);
+        rp.set_bind_group(0, &bind_group, &[]);
         rp.set_vertex_buffer(0, vbuf.slice(..));
-        for (first, count, sc) in &draws {
-            if sc[2] == 0 || sc[3] == 0 {
-                continue;
-            }
-            rp.set_scissor_rect(sc[0], sc[1], sc[2], sc[3]);
-            rp.draw(*first..(*first + *count), 0..1);
-        }
+        rp.draw(0..vert_count, 0..1);
     }
     encoder.copy_texture_to_buffer(
         wgpu::ImageCopyTexture {
@@ -203,17 +380,12 @@ pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
         },
         wgpu::ImageCopyBuffer {
             buffer: &readback,
-            layout: wgpu::ImageDataLayout {
-                offset: 0,
-                bytes_per_row: Some(bpr),
-                rows_per_image: Some(VRAM_H),
-            },
+            layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(VRAM_H) },
         },
         wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
     );
     queue.submit(std::iter::once(encoder.finish()));
 
-    // Map and read the full VRAM target.
     let slice = readback.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -223,7 +395,6 @@ pub fn render(prims: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
     rx.recv().unwrap().unwrap();
     let mapped = slice.get_mapped_range();
 
-    // Crop the display window.
     let (dx, dy, dw, dh) = (disp[0].max(0) as usize, disp[1].max(0) as usize, disp[2] as usize, disp[3] as usize);
     let mut out = vec![0u8; dw * dh * 4];
     for y in 0..dh {

@@ -13,8 +13,12 @@ name = "psx"
 path = "src/main.rs"
 
 # The core (cpu/gpu/gte/...) has zero external dependencies so it compiles fast
-# and stays testable headlessly. Window/GPU/audio deps get added at the shell
-# milestone, behind their own modules.
+# and stays testable headlessly. The window/GPU present path (used only by the
+# `psx` binary's shell module) pulls in winit + pixels; `pixels` is wgpu-backed,
+# so presentation runs on Metal (macOS) / D3D12 (Windows).
+[dependencies]
+winit = "0.28"
+pixels = "0.14"
 
 [profile.release]
 opt-level = 3

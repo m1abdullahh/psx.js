@@ -1,0 +1,61 @@
+name: release
+
+# Cut a release by pushing a version tag, e.g.:
+#   git tag v0.1.0 && git push origin v0.1.0
+# This builds the macOS .app -> .dmg and the Windows .exe -> .zip and attaches
+# them to the GitHub release for that tag.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to attach the build to (must already exist)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Build .app and .dmg
+        run: |
+          cd native
+          bash make-app.sh
+          rm -rf dmg && mkdir dmg
+          cp -R target/PSX.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "PSX" -srcfolder dmg -ov -format UDZO "$GITHUB_WORKSPACE/PSX-macos-arm64.dmg"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          files: PSX-macos-arm64.dmg
+          fail_on_unmatched_files: true
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Build .exe and .zip
+        shell: pwsh
+        run: |
+          cd native
+          cargo build --release
+          Copy-Item target/release/psx.exe "$env:GITHUB_WORKSPACE/PSX.exe"
+          Compress-Archive -Path "$env:GITHUB_WORKSPACE/PSX.exe" -DestinationPath "$env:GITHUB_WORKSPACE/PSX-windows-x64.zip" -Force
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          files: PSX-windows-x64.zip
+          fail_on_unmatched_files: true

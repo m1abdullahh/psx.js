@@ -1,3 +1,7 @@
+// Release builds on Windows are GUI apps (no console window). Debug builds keep
+// the console so the CLI/headless modes still print.
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
 // Native PSX — command-line entry.
 //
 //   psx <file.exe>           run a PS-EXE in a native window (GUI)

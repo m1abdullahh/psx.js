@@ -25,6 +25,7 @@ fn main() {
         Some("--hw-boot") => boot_window(&args[2..], 3),
         Some("--boot-png") => boot(&args[2..]),
         Some("--hw-boot-png") => hw_boot(&args[2..]),
+        Some("--audio-check") => audio_check(&args[2..]),
         Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
         Some("--hw-upscale") => hw_upscale(&args[2..]),
         Some("--upscale-compare") => upscale_compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/upscale_compare.png")),
@@ -226,6 +227,46 @@ fn hw_boot(args: &[String]) {
     let (rgba, w, h) = hw_renderer::render_once(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram(), scale);
     fs::write(out, encode_png(&rgba, w, h)).unwrap();
     eprintln!("wrote {out} ({w}x{h}, {scale}x)");
+}
+
+/// Boot a game headless and report whether the SPU is synthesizing audio — a
+/// way to validate the audio pipeline without an output device.
+///   psx --audio-check <bios> [disc|-] [steps]
+fn audio_check(args: &[String]) {
+    let bios = fs::read(&args[0]).unwrap_or_else(|e| {
+        eprintln!("cannot read {}: {e}", args[0]);
+        std::process::exit(2);
+    });
+    let disc_arg = args.get(1).map(|s| s.as_str()).unwrap_or("-");
+    let steps: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(900_000_000);
+
+    let mut psx = Psx::new();
+    psx.load_bios(&bios);
+    if disc_arg != "-" {
+        let bytes = fs::read(disc_arg).unwrap();
+        psx.load_disc(Disc::new(bytes));
+    }
+    for _ in 0..steps {
+        psx.step();
+    }
+    let (mut peak, mut nonzero, mut total) = (0f32, 0usize, 0usize);
+    for _ in 0..180 {
+        psx.run_frame();
+        let mut l = [0f32; 735];
+        let mut r = [0f32; 735];
+        psx.bus.spu.mix(&mut l, &mut r);
+        for i in 0..735 {
+            peak = peak.max(l[i].abs()).max(r[i].abs());
+            if l[i] != 0.0 || r[i] != 0.0 {
+                nonzero += 1;
+            }
+            total += 1;
+        }
+    }
+    eprintln!(
+        "active_voices={}, peak_amplitude={peak:.4}, non-silent={nonzero}/{total} samples",
+        psx.bus.spu.active_voices()
+    );
 }
 
 /// Render the cube through the hardware renderer at an internal-resolution

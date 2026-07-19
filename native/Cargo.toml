@@ -20,6 +20,7 @@ path = "src/main.rs"
 winit = "0.28"
 pixels = "0.14" # re-exports wgpu 0.17 (used by the hardware renderer too)
 pollster = "0.3" # block_on for wgpu's async device init (offscreen HW renderer)
+cpal = "0.15" # native audio output (SPU -> speakers)
 
 [profile.release]
 opt-level = 3

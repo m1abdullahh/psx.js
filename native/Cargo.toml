@@ -22,6 +22,9 @@ pixels = "0.14" # re-exports wgpu 0.17 (used by the hardware renderer too)
 pollster = "0.3" # block_on for wgpu's async device init (offscreen HW renderer)
 cpal = "0.15" # native audio output (SPU -> speakers)
 rfd = "0.14" # native file-open dialogs (pick BIOS + game)
+egui = "0.23" # in-app launcher GUI
+egui-winit = "0.23"
+egui-wgpu = "0.23" # renders egui on the pixels wgpu surface
 
 [profile.release]
 opt-level = 3

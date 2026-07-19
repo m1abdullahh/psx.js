@@ -40,13 +40,13 @@ fn main() {
         Some("--tex-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/tex_compare.png"), render_textured_quad),
         Some("--clut-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/clut_compare.png"), render_clut_quad),
         Some("--blend-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/blend_compare.png"), render_blend_demo),
-        Some("--cube") => shell::run(shell::Source::Cube, 0, false).unwrap_or_else(fail),
+        Some("--cube") => shell::run(Some(shell::Source::Cube), 0, false).unwrap_or_else(fail),
         Some("--hw-cube") => {
             let scale = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
-            shell::run(shell::Source::Cube, scale, false).unwrap_or_else(fail)
+            shell::run(Some(shell::Source::Cube), scale, false).unwrap_or_else(fail)
         }
         Some(path) if !path.starts_with("--") => {
-            shell::run(shell::Source::Exe(path.to_string()), 0, false).unwrap_or_else(fail)
+            shell::run(Some(shell::Source::Exe(path.to_string())), 0, false).unwrap_or_else(fail)
         }
         _ => {
             eprintln!(
@@ -70,33 +70,11 @@ fn fail(e: Box<dyn std::error::Error>) {
     std::process::exit(1);
 }
 
-/// Double-click / no-args launch: pick a BIOS and (optionally) a game with native
-/// file dialogs, then run in the window. Renderer + scale are switchable in-app
-/// (F1/F2/F3, number keys).
+/// Double-click / no-args launch: show the in-app launcher (Load BIOS / Load
+/// Game / Start). Renderer + scale are switchable in-app (F1/F2/F3, number keys).
 fn launch_gui() {
-    let bios = match rfd::FileDialog::new()
-        .set_title("Select a PlayStation BIOS ROM (e.g. SCPH1001.BIN)")
-        .add_filter("BIOS ROM", &["bin", "BIN", "rom", "ROM"])
-        .pick_file()
-    {
-        Some(p) => p,
-        None => return, // cancelled
-    };
-    let disc = rfd::FileDialog::new()
-        .set_title("Select a game disc image (.bin) — or Cancel to boot the BIOS only")
-        .add_filter("Disc image", &["bin", "BIN", "img", "IMG", "iso", "ISO"])
-        .pick_file();
-
-    let source = shell::Source::Boot {
-        bios: bios.to_string_lossy().into_owned(),
-        disc: disc.map(|d| d.to_string_lossy().into_owned()),
-    };
-    // Default to the hybrid hardware renderer at 3x; switch live with F1/F2/F3.
-    if let Err(e) = shell::run(source, 3, false) {
-        rfd::MessageDialog::new()
-            .set_title("PSX — error")
-            .set_description(e.to_string())
-            .show();
+    if let Err(e) = shell::run(None, 3, false) {
+        eprintln!("error: {e}");
     }
 }
 
@@ -170,7 +148,7 @@ fn boot_window(args: &[String], hw_scale: u32, pure: bool) {
     }
     let bios = args[0].clone();
     let disc = args.get(1).filter(|s| s.as_str() != "-").cloned();
-    shell::run(shell::Source::Boot { bios, disc }, hw_scale, pure).unwrap_or_else(fail);
+    shell::run(Some(shell::Source::Boot { bios, disc }), hw_scale, pure).unwrap_or_else(fail);
 }
 
 /// Boot a real BIOS (optionally with a disc) for N steps, then screenshot the

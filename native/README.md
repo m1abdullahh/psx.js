@@ -20,7 +20,20 @@ external dependencies**, so it compiles fast and is fully testable headlessly.
 The `psx` binary additionally uses `winit` + `pixels` (window/present) and wgpu
 (hardware renderer).
 
-## Run
+## App (macOS)
+
+```
+cd native
+./make-app.sh          # builds target/PSX.app
+open target/PSX.app     # or double-click it
+```
+
+Launches an in-app menu: **Load BIOS ROM**, **Load Game** (optional), **Start**.
+In-game: `F1` software / `F2` hardware / `F3` pure-GPU renderer, number keys
+`1`–`5` set the internal-resolution scale, `Esc` returns to the menu. Controls:
+arrows = D-pad, `X`/`Z`/`S`/`A` = ✕/▢/◯/△, `Enter` = Start.
+
+## Run (CLI)
 
 ```
 # Native window (software rasterizer, presented via wgpu):

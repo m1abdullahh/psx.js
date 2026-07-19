@@ -6,6 +6,7 @@
 use crate::bus::Bus;
 use crate::cpu::Cpu;
 use crate::disc::Disc;
+use crate::gpu::Frame;
 use crate::interrupts::irq;
 
 /// The CPU runs at ~33.8688 MHz and the screen refreshes ~60 Hz, so a frame is
@@ -82,14 +83,15 @@ impl Psx {
         self.frame_ready = true;
     }
 
-    /// Run until the next frame boundary.
-    pub fn run_frame(&mut self) {
+    /// Run until the next frame boundary; returns the display framebuffer.
+    pub fn run_frame(&mut self) -> Frame {
         self.frame_ready = false;
         let mut guard = 0;
         while !self.frame_ready && guard < 5000 {
             self.run(4096);
             guard += 1;
         }
+        self.bus.gpu.get_rgba()
     }
 
     /// Install a real BIOS ROM. The HLE hook stays ON — it only fires while the

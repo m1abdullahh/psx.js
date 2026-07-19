@@ -88,6 +88,20 @@ fn blit_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs(in: VSOut) -> @location(0) vec4<f32> {
     let p = prims[in.prim_idx];
 
+    // flag bit 2: blit this fragment straight from VRAM (a CPU→VRAM upload
+    // applied to the persistent display target in the pure path).
+    if ((p.flags & 4u) != 0u) {
+        let bx = i32(floor(in.pos.x)) / i32(config.scale);
+        let by = i32(floor(in.pos.y)) / i32(config.scale);
+        let wv = vram_load(bx, by);
+        return vec4<f32>(
+            f32((wv & 0x1fu) << 3u) / 255.0,
+            f32(((wv >> 5u) & 0x1fu) << 3u) / 255.0,
+            f32(((wv >> 10u) & 0x1fu) << 3u) / 255.0,
+            1.0,
+        );
+    }
+
     // fragment position is in upscaled pixels; the clip rect is in native VRAM.
     let px = i32(floor(in.pos.x)) / i32(config.scale);
     let py = i32(floor(in.pos.y)) / i32(config.scale);
@@ -183,9 +197,26 @@ fn emit_params(b: &mut Vec<u8>, clip: [i32; 4], tex: Option<&TexParams>) {
     }
 }
 
+/// Full-clip params with only the BLIT flag set (a VRAM→display region blit).
+fn emit_params_blit(b: &mut Vec<u8>) {
+    push_i32(b, 0);
+    push_i32(b, 0);
+    push_i32(b, (VRAM_W - 1) as i32);
+    push_i32(b, (VRAM_H - 1) as i32);
+    for _ in 0..8 {
+        push_u32(b, 0); // texpage, clut, win_mask, win_off
+    }
+    push_u32(b, 0); // depth
+    push_u32(b, 4); // flags = BLIT
+    push_u32(b, 0);
+    push_u32(b, 0);
+}
+
 /// Flatten Fill/Tri primitives into a vertex buffer, per-primitive params, and a
-/// draw list. Upload/Copy operations don't draw (they modify VRAM).
-fn flatten(prims: &[HwPrim]) -> (Vec<u8>, Vec<u8>, Vec<(u32, u32, bool, u32)>) {
+/// draw list. With `include_uploads`, CPU→VRAM uploads become VRAM-blit quads
+/// (for the pure path's persistent display target); otherwise Upload/Copy don't
+/// draw (they only modify VRAM).
+fn flatten(prims: &[HwPrim], include_uploads: bool) -> (Vec<u8>, Vec<u8>, Vec<(u32, u32, bool, u32)>) {
     let mut verts: Vec<u8> = Vec::new();
     let mut params: Vec<u8> = Vec::new();
     let mut draws: Vec<(u32, u32, bool, u32)> = Vec::new();
@@ -193,6 +224,17 @@ fn flatten(prims: &[HwPrim]) -> (Vec<u8>, Vec<u8>, Vec<(u32, u32, bool, u32)>) {
     let mut vert_count = 0u32;
     for prim in prims {
         match prim {
+            HwPrim::Upload { x, y, w, h, .. } if include_uploads => {
+                let (idx, start) = (prim_count, vert_count);
+                emit_params_blit(&mut params);
+                let (x0, y0, x1, y1) = (*x as f32, *y as f32, (*x + *w) as f32, (*y + *h) as f32);
+                for (vx, vy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)] {
+                    push_vert(&mut verts, vx, vy, [0.0, 0.0, 0.0], 0.0, 0.0, idx);
+                    vert_count += 1;
+                }
+                draws.push((start, 6, false, 0));
+                prim_count += 1;
+            }
             HwPrim::Fill { x, y, w, h, r, g, b } => {
                 let (idx, start) = (prim_count, vert_count);
                 emit_params(&mut params, [0, 0, (VRAM_W - 1) as i32, (VRAM_H - 1) as i32], None);
@@ -254,7 +296,8 @@ pub struct HwRenderer {
     blit_pipeline: wgpu::RenderPipeline,  // seeds the target from persistent VRAM
     config_buf: wgpu::Buffer,
     readback: wgpu::Buffer,
-    scale: u32, // internal-resolution multiplier
+    scale: u32,          // internal-resolution multiplier
+    initialized: bool,   // pure path: has the persistent target been cleared once
 }
 
 impl HwRenderer {
@@ -447,7 +490,10 @@ impl HwRenderer {
             mapped_at_creation: false,
         });
 
-        HwRenderer { device, queue, target, target_view, vram_tex, vram_view, copy_temp, bgl, pipelines, blit_pipeline, config_buf, readback, scale }
+        HwRenderer {
+            device, queue, target, target_view, vram_tex, vram_view, copy_temp, bgl, pipelines, blit_pipeline, config_buf, readback, scale,
+            initialized: false,
+        }
     }
 
     /// Render `prims` (sampling `vram` for textures) and return the RGBA bytes of
@@ -467,24 +513,27 @@ impl HwRenderer {
             wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
         );
 
-        // Flatten primitives (Fill/Tri; Upload/Copy affect VRAM only).
-        let (verts, params, draws) = flatten(prims);
-        self.draw_and_read(&verts, &params, &draws, disp)
+        // Flatten primitives (Fill/Tri; Upload/Copy affect VRAM only). The hybrid
+        // path seeds the target from the full VRAM blit each frame.
+        let (verts, params, draws) = flatten(prims, false);
+        self.draw_frame(&verts, &params, &draws, true, true);
+        self.read_display(disp)
     }
 
     /// Maintain VRAM entirely on the GPU from captured operations and render —
     /// the "pure" path (no per-frame reseed from the software rasterizer). VRAM
     /// persists across calls; the display is blit(VRAM) + this frame's geometry.
     pub fn render_pure(&mut self, ops: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
-        self.apply_ops(ops);
         self.render_current(ops, disp)
     }
 
     /// Render using the VRAM already resident on the GPU (does not apply ops).
-    /// Used when ops were accumulated separately (e.g. across a boot).
-    pub fn render_current(&self, ops: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
-        let (verts, params, draws) = flatten(ops);
-        self.draw_and_read(&verts, &params, &draws, disp)
+    /// Used when ops were accumulated separately (e.g. across a boot). The pure
+    /// path keeps the display target persistent across frames (drawn content
+    /// stays until the game overwrites it) and blits uploads region-by-region.
+    pub fn render_current(&mut self, ops: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
+        self.accumulate(ops);
+        self.read_display(disp)
     }
 
     /// Apply the VRAM-writing operations (uploads, fills, copies) to the GPU VRAM
@@ -567,7 +616,17 @@ impl HwRenderer {
         self.queue.submit(std::iter::once(enc.finish()));
     }
 
-    fn draw_and_read(&self, verts: &[u8], params: &[u8], draws: &[(u32, u32, bool, u32)], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
+    /// Advance the persistent display target by one frame without reading it back
+    /// (used to accumulate drawn content across frames headlessly).
+    pub fn accumulate(&mut self, ops: &[HwPrim]) {
+        self.apply_ops(ops);
+        let (verts, params, draws) = flatten(ops, true);
+        let clear = !self.initialized;
+        self.initialized = true;
+        self.draw_frame(&verts, &params, &draws, false, clear);
+    }
+
+    fn draw_frame(&self, verts: &[u8], params: &[u8], draws: &[(u32, u32, bool, u32)], seed_blit: bool, clear: bool) {
         let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("verts"),
             size: verts.len() as u64,
@@ -600,15 +659,21 @@ impl HwRenderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.target_view,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: true },
+                    ops: wgpu::Operations {
+                        load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                        store: true,
+                    },
                 })],
                 depth_stencil_attachment: None,
             });
             rp.set_bind_group(0, &bind_group, &[]);
             rp.set_vertex_buffer(0, vbuf.slice(..));
-            // seed the target with persistent VRAM, then draw this frame's prims
-            rp.set_pipeline(&self.blit_pipeline);
-            rp.draw(0..3, 0..1);
+            // hybrid path seeds the target from the full persistent VRAM; the pure
+            // path keeps the target persistent instead (drawn content stays).
+            if seed_blit {
+                rp.set_pipeline(&self.blit_pipeline);
+                rp.draw(0..3, 0..1);
+            }
             for &(start, count, semi, mode) in draws {
                 if semi {
                     rp.set_pipeline(&self.pipelines[(mode + 1) as usize]);
@@ -620,8 +685,14 @@ impl HwRenderer {
                 rp.draw(start..(start + count), 0..1);
             }
         }
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Read the display window back from the persistent target, upscaled.
+    pub fn read_display(&self, disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
         let (tw, th) = (VRAM_W * self.scale, VRAM_H * self.scale);
         let bpr = tw * 4;
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {
                 texture: &self.target,

@@ -8,7 +8,6 @@
 
 use psx::demo::{render_blend_demo, render_clut_quad, render_cube, render_textured_quad};
 use psx::disc::Disc;
-use psx::gpu::HwPrim;
 use psx::exe::DEFAULT_SP;
 use psx::png::encode_png;
 use psx::psx::Psx;
@@ -296,32 +295,24 @@ fn pure_png(args: &[String]) {
     let mut hw = hw_renderer::HwRenderer::new(scale);
     psx.bus.gpu.capture = true;
 
-    // Boot, accumulating every VRAM operation onto the GPU-resident VRAM each
-    // frame (no software-rasterizer VRAM is ever read).
-    for _ in 0..frames {
+    // Drive the pure path exactly as the live window does — accumulate every
+    // frame into the persistent display target (drawn content stays), pressing
+    // Start partway through to reach a mostly-static screen (character select).
+    let total = frames + 900;
+    for f in 0..total {
+        if f == frames + 40 {
+            psx.set_button(psx::sio::pad::START, true);
+        }
+        if f == frames + 44 {
+            psx.set_button(psx::sio::pad::START, false);
+        }
         psx.bus.gpu.prims.clear();
         psx.run_frame();
-        hw.apply_ops(&psx.bus.gpu.prims);
+        hw.accumulate(&psx.bus.gpu.prims);
     }
-    // Render an actively-drawn frame against the accumulated GPU VRAM.
-    let mut result = None;
-    for _ in 0..600 {
-        psx.bus.gpu.prims.clear();
-        psx.run_frame();
-        hw.apply_ops(&psx.bus.gpu.prims);
-        let tris = psx.bus.gpu.prims.iter().filter(|p| matches!(p, HwPrim::Tri { .. })).count();
-        if tris > 300 {
-            result = Some(hw.render_current(&psx.bus.gpu.prims, psx.bus.gpu.display_rect()));
-            break;
-        }
-    }
-    match result {
-        Some((rgba, w, h)) => {
-            fs::write(out, encode_png(&rgba, w, h)).unwrap();
-            eprintln!("wrote {out} ({w}x{h}, pure GPU-resident VRAM, {scale}x)");
-        }
-        None => eprintln!("no active frame captured"),
-    }
+    let (rgba, w, h) = hw.read_display(psx.bus.gpu.display_rect());
+    fs::write(out, encode_png(&rgba, w, h)).unwrap();
+    eprintln!("wrote {out} ({w}x{h}, pure GPU-resident VRAM, {scale}x)");
 }
 
 /// Render the cube through the hardware renderer at an internal-resolution

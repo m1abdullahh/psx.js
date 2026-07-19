@@ -24,6 +24,7 @@ fn main() {
         Some("--boot") => boot_window(&args[2..], false),
         Some("--hw-boot") => boot_window(&args[2..], true),
         Some("--boot-png") => boot(&args[2..]),
+        Some("--hw-boot-png") => hw_boot(&args[2..]),
         Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
         Some("--hw-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/cube_compare.png"), |p| render_cube(p, 0.6)),
         Some("--tex-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/tex_compare.png"), render_textured_quad),
@@ -175,6 +176,34 @@ fn boot(args: &[String]) {
     let png = encode_png(&frame.data, frame.width, frame.height);
     let _ = fs::write(out, &png);
     eprintln!("wrote {out} ({}x{})", frame.width, frame.height);
+}
+
+/// Boot a BIOS headless, then render one more frame through the *hardware*
+/// renderer (exactly what the live --hw-boot window does per frame) and write a
+/// PNG — used to verify VRAM persistence (a static screen must not go black).
+///   psx --hw-boot-png <bios.bin> [steps] [out.png]
+fn hw_boot(args: &[String]) {
+    let bios = fs::read(&args[0]).unwrap_or_else(|e| {
+        eprintln!("cannot read {}: {e}", args[0]);
+        std::process::exit(2);
+    });
+    let steps: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60_000_000);
+    let out = args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/hw_boot.png");
+
+    let mut psx = Psx::new();
+    psx.load_bios(&bios);
+    for _ in 0..steps {
+        psx.step();
+    }
+    // one more frame with capture on, then hardware-render it
+    psx.bus.gpu.prims.clear();
+    psx.bus.gpu.capture = true;
+    psx.run_frame();
+    let disp = psx.bus.gpu.display_rect();
+    eprintln!("captured {} primitives in the post-boot frame", psx.bus.gpu.prims.len());
+    let (rgba, w, h) = hw_renderer::render_once(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram());
+    fs::write(out, encode_png(&rgba, w, h)).unwrap();
+    eprintln!("wrote {out} ({w}x{h})");
 }
 
 /// Render the cube through the *hardware* renderer (wgpu, offscreen) and write a

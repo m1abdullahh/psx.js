@@ -60,6 +60,22 @@ fn vram_load(x: i32, y: i32) -> u32 {
     return textureLoad(vram, vec2<i32>(x & 1023, y & 511), 0).r;
 }
 
+// Seed the target from persistent VRAM (15-bit BGR555 -> RGB), matching the
+// software present. A fullscreen triangle; each fragment copies one VRAM texel.
+@vertex
+fn blit_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -3.0), vec2<f32>(-1.0, 1.0), vec2<f32>(3.0, 1.0));
+    return vec4<f32>(p[vi], 0.0, 1.0);
+}
+@fragment
+fn blit_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vram_load(i32(pos.x), i32(pos.y));
+    let r = f32((px & 0x1fu) << 3u) / 255.0;
+    let g = f32(((px >> 5u) & 0x1fu) << 3u) / 255.0;
+    let b = f32(((px >> 10u) & 0x1fu) << 3u) / 255.0;
+    return vec4<f32>(r, g, b, 1.0);
+}
+
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4<f32> {
     let p = prims[in.prim_idx];
@@ -175,6 +191,7 @@ pub struct HwRenderer {
     vram_view: wgpu::TextureView,
     bgl: wgpu::BindGroupLayout,
     pipelines: [wgpu::RenderPipeline; 5], // [opaque, mode0, mode1, mode2, mode3]
+    blit_pipeline: wgpu::RenderPipeline,  // seeds the target from persistent VRAM
     readback: wgpu::Buffer,
 }
 
@@ -304,6 +321,29 @@ impl HwRenderer {
             make(blend_for(3)),
         ];
 
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("psx-hw-blit"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: "blit_vs", buffers: &[] },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "blit_fs",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+        });
+
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: (VRAM_W * 4 * VRAM_H) as u64,
@@ -311,7 +351,7 @@ impl HwRenderer {
             mapped_at_creation: false,
         });
 
-        HwRenderer { device, queue, target, target_view, vram_tex, vram_view, bgl, pipelines, readback }
+        HwRenderer { device, queue, target, target_view, vram_tex, vram_view, bgl, pipelines, blit_pipeline, readback }
     }
 
     /// Render `prims` (sampling `vram` for textures) and return the RGBA bytes of
@@ -407,6 +447,9 @@ impl HwRenderer {
             });
             rp.set_bind_group(0, &bind_group, &[]);
             rp.set_vertex_buffer(0, vbuf.slice(..));
+            // seed the target with persistent VRAM, then draw this frame's prims
+            rp.set_pipeline(&self.blit_pipeline);
+            rp.draw(0..3, 0..1);
             for &(start, count, semi, mode) in &draws {
                 if semi {
                     rp.set_pipeline(&self.pipelines[(mode + 1) as usize]);

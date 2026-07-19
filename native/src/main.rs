@@ -8,6 +8,7 @@
 
 use psx::demo::{render_blend_demo, render_clut_quad, render_cube, render_textured_quad};
 use psx::disc::Disc;
+use psx::gpu::HwPrim;
 use psx::exe::DEFAULT_SP;
 use psx::png::encode_png;
 use psx::psx::Psx;
@@ -21,11 +22,13 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--tty") => run_tty(args.get(2).map(|s| s.as_str())),
         Some("--png") => screenshot(&args[2..]),
-        Some("--boot") => boot_window(&args[2..], 0),
-        Some("--hw-boot") => boot_window(&args[2..], 3),
+        Some("--boot") => boot_window(&args[2..], 0, false),
+        Some("--hw-boot") => boot_window(&args[2..], 3, false),
+        Some("--pure-boot") => boot_window(&args[2..], 3, true),
         Some("--boot-png") => boot(&args[2..]),
         Some("--hw-boot-png") => hw_boot(&args[2..]),
         Some("--audio-check") => audio_check(&args[2..]),
+        Some("--pure-png") => pure_png(&args[2..]),
         Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
         Some("--hw-upscale") => hw_upscale(&args[2..]),
         Some("--upscale-compare") => upscale_compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/upscale_compare.png")),
@@ -33,13 +36,13 @@ fn main() {
         Some("--tex-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/tex_compare.png"), render_textured_quad),
         Some("--clut-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/clut_compare.png"), render_clut_quad),
         Some("--blend-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/blend_compare.png"), render_blend_demo),
-        Some("--cube") => shell::run(shell::Source::Cube, 0).unwrap_or_else(fail),
+        Some("--cube") => shell::run(shell::Source::Cube, 0, false).unwrap_or_else(fail),
         Some("--hw-cube") => {
             let scale = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
-            shell::run(shell::Source::Cube, scale).unwrap_or_else(fail)
+            shell::run(shell::Source::Cube, scale, false).unwrap_or_else(fail)
         }
         Some(path) if !path.starts_with("--") => {
-            shell::run(shell::Source::Exe(path.to_string()), 0).unwrap_or_else(fail)
+            shell::run(shell::Source::Exe(path.to_string()), 0, false).unwrap_or_else(fail)
         }
         _ => {
             eprintln!(
@@ -126,14 +129,14 @@ fn run_tty(path: Option<&str>) {
 
 /// Boot a real BIOS (optionally with a disc) live in the native window.
 ///   psx --boot <bios.bin> [disc.bin]
-fn boot_window(args: &[String], hw_scale: u32) {
+fn boot_window(args: &[String], hw_scale: u32, pure: bool) {
     if args.is_empty() {
         eprintln!("usage: psx --boot <bios.bin> [disc.bin]");
         std::process::exit(2);
     }
     let bios = args[0].clone();
     let disc = args.get(1).filter(|s| s.as_str() != "-").cloned();
-    shell::run(shell::Source::Boot { bios, disc }, hw_scale).unwrap_or_else(fail);
+    shell::run(shell::Source::Boot { bios, disc }, hw_scale, pure).unwrap_or_else(fail);
 }
 
 /// Boot a real BIOS (optionally with a disc) for N steps, then screenshot the
@@ -267,6 +270,58 @@ fn audio_check(args: &[String]) {
         "active_voices={}, peak_amplitude={peak:.4}, non-silent={nonzero}/{total} samples",
         psx.bus.spu.active_voices()
     );
+}
+
+/// Boot a game and render it through the *pure* GPU-resident-VRAM path — VRAM is
+/// maintained entirely on the GPU from captured operations (uploads/fills/copies),
+/// with no per-frame reseed from the software rasterizer — then screenshot.
+///   psx --pure-png <bios> [disc|-] [frames] [scale] [out.png]
+fn pure_png(args: &[String]) {
+    let bios = fs::read(&args[0]).unwrap_or_else(|e| {
+        eprintln!("cannot read {}: {e}", args[0]);
+        std::process::exit(2);
+    });
+    let disc_arg = args.get(1).map(|s| s.as_str()).unwrap_or("-");
+    let frames: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2200);
+    let scale: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(4);
+    let out = args.get(4).map(|s| s.as_str()).unwrap_or("/tmp/pure.png");
+
+    let mut psx = Psx::new();
+    psx.load_bios(&bios);
+    if disc_arg != "-" {
+        let bytes = fs::read(disc_arg).unwrap();
+        psx.load_disc(Disc::new(bytes));
+    }
+
+    let mut hw = hw_renderer::HwRenderer::new(scale);
+    psx.bus.gpu.capture = true;
+
+    // Boot, accumulating every VRAM operation onto the GPU-resident VRAM each
+    // frame (no software-rasterizer VRAM is ever read).
+    for _ in 0..frames {
+        psx.bus.gpu.prims.clear();
+        psx.run_frame();
+        hw.apply_ops(&psx.bus.gpu.prims);
+    }
+    // Render an actively-drawn frame against the accumulated GPU VRAM.
+    let mut result = None;
+    for _ in 0..600 {
+        psx.bus.gpu.prims.clear();
+        psx.run_frame();
+        hw.apply_ops(&psx.bus.gpu.prims);
+        let tris = psx.bus.gpu.prims.iter().filter(|p| matches!(p, HwPrim::Tri { .. })).count();
+        if tris > 300 {
+            result = Some(hw.render_current(&psx.bus.gpu.prims, psx.bus.gpu.display_rect()));
+            break;
+        }
+    }
+    match result {
+        Some((rgba, w, h)) => {
+            fs::write(out, encode_png(&rgba, w, h)).unwrap();
+            eprintln!("wrote {out} ({w}x{h}, pure GPU-resident VRAM, {scale}x)");
+        }
+        None => eprintln!("no active frame captured"),
+    }
 }
 
 /// Render the cube through the hardware renderer at an internal-resolution

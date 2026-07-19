@@ -84,8 +84,9 @@ impl Audio {
 }
 
 /// `hw_scale` = 0 uses the software rasterizer; >= 1 uses the hardware renderer
-/// at that internal-resolution multiplier.
-pub fn run(source: Source, hw_scale: u32) -> Result<(), BoxErr> {
+/// at that internal-resolution multiplier. `pure` selects the GPU-resident-VRAM
+/// path (no per-frame reseed from the software rasterizer).
+pub fn run(source: Source, hw_scale: u32, pure: bool) -> Result<(), BoxErr> {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("PSX — native")
@@ -182,7 +183,11 @@ pub fn run(source: Source, hw_scale: u32) -> Result<(), BoxErr> {
                         }
                     }
                     let disp = psx.bus.gpu.display_rect();
-                    r.render(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram())
+                    if pure {
+                        r.render_pure(&psx.bus.gpu.prims, disp)
+                    } else {
+                        r.render(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram())
+                    }
                 } else {
                     let frame = match &source {
                         Source::Cube => {

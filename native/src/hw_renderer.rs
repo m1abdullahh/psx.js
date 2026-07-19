@@ -132,6 +132,11 @@ fn fs(in: VSOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Pack 8-bit r,g,b into a 15-bit BGR555 word.
+fn to555_u16(r: u8, g: u8, b: u8) -> u16 {
+    (((b as u16 >> 3) & 0x1f) << 10) | (((g as u16 >> 3) & 0x1f) << 5) | ((r as u16 >> 3) & 0x1f)
+}
+
 fn push_f32(b: &mut Vec<u8>, x: f32) {
     b.extend_from_slice(&x.to_le_bytes());
 }
@@ -178,6 +183,51 @@ fn emit_params(b: &mut Vec<u8>, clip: [i32; 4], tex: Option<&TexParams>) {
     }
 }
 
+/// Flatten Fill/Tri primitives into a vertex buffer, per-primitive params, and a
+/// draw list. Upload/Copy operations don't draw (they modify VRAM).
+fn flatten(prims: &[HwPrim]) -> (Vec<u8>, Vec<u8>, Vec<(u32, u32, bool, u32)>) {
+    let mut verts: Vec<u8> = Vec::new();
+    let mut params: Vec<u8> = Vec::new();
+    let mut draws: Vec<(u32, u32, bool, u32)> = Vec::new();
+    let mut prim_count = 0u32;
+    let mut vert_count = 0u32;
+    for prim in prims {
+        match prim {
+            HwPrim::Fill { x, y, w, h, r, g, b } => {
+                let (idx, start) = (prim_count, vert_count);
+                emit_params(&mut params, [0, 0, (VRAM_W - 1) as i32, (VRAM_H - 1) as i32], None);
+                let col = [*r as f32 / 255.0, *g as f32 / 255.0, *b as f32 / 255.0];
+                let (x0, y0, x1, y1) = (*x as f32, *y as f32, (*x + *w) as f32, (*y + *h) as f32);
+                for (vx, vy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)] {
+                    push_vert(&mut verts, vx, vy, col, 0.0, 0.0, idx);
+                    vert_count += 1;
+                }
+                draws.push((start, 6, false, 0));
+                prim_count += 1;
+            }
+            HwPrim::Tri { v, clip, tex, semi, semi_mode } => {
+                let (idx, start) = (prim_count, vert_count);
+                emit_params(&mut params, *clip, tex.as_ref());
+                for hv in v.iter() {
+                    let col = [hv.r as f32 / 255.0, hv.g as f32 / 255.0, hv.b as f32 / 255.0];
+                    push_vert(&mut verts, hv.x as f32, hv.y as f32, col, hv.u as f32, hv.v as f32, idx);
+                    vert_count += 1;
+                }
+                draws.push((start, 3, *semi, *semi_mode & 3));
+                prim_count += 1;
+            }
+            HwPrim::Upload { .. } | HwPrim::Copy { .. } => {}
+        }
+    }
+    if params.is_empty() {
+        emit_params(&mut params, [0, 0, 0, 0], None);
+    }
+    if verts.is_empty() {
+        push_vert(&mut verts, 0.0, 0.0, [0.0, 0.0, 0.0], 0.0, 0.0, 0);
+    }
+    (verts, params, draws)
+}
+
 /// wgpu blend state for a PSX semi-transparency mode. Modes 0/3 use the render
 /// pass blend constant (0.5 / 0.25), set per draw.
 fn blend_for(mode: u32) -> wgpu::BlendState {
@@ -198,6 +248,7 @@ pub struct HwRenderer {
     target_view: wgpu::TextureView,
     vram_tex: wgpu::Texture,
     vram_view: wgpu::TextureView,
+    copy_temp: wgpu::Texture, // intermediate for VRAM->VRAM copies
     bgl: wgpu::BindGroupLayout,
     pipelines: [wgpu::RenderPipeline; 5], // [opaque, mode0, mode1, mode2, mode3]
     blit_pipeline: wgpu::RenderPipeline,  // seeds the target from persistent VRAM
@@ -250,10 +301,23 @@ impl HwRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::R16Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let vram_view = vram_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let copy_temp = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("copy-temp"),
+            size: wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Uint,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
 
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bgl"),
@@ -383,7 +447,7 @@ impl HwRenderer {
             mapped_at_creation: false,
         });
 
-        HwRenderer { device, queue, target, target_view, vram_tex, vram_view, bgl, pipelines, blit_pipeline, config_buf, readback, scale }
+        HwRenderer { device, queue, target, target_view, vram_tex, vram_view, copy_temp, bgl, pipelines, blit_pipeline, config_buf, readback, scale }
     }
 
     /// Render `prims` (sampling `vram` for textures) and return the RGBA bytes of
@@ -403,59 +467,121 @@ impl HwRenderer {
             wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
         );
 
-        // Flatten primitives.
-        let mut verts: Vec<u8> = Vec::new();
-        let mut params: Vec<u8> = Vec::new();
-        let mut draws: Vec<(u32, u32, bool, u32)> = Vec::new();
-        let mut prim_count = 0u32;
-        let mut vert_count = 0u32;
-        for prim in prims {
-            let idx = prim_count;
-            let start = vert_count;
-            match *prim {
-                HwPrim::Fill { x, y, w, h, r, g, b } => {
-                    emit_params(&mut params, [0, 0, (VRAM_W - 1) as i32, (VRAM_H - 1) as i32], None);
-                    let col = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
-                    let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
-                    for (vx, vy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)] {
-                        push_vert(&mut verts, vx, vy, col, 0.0, 0.0, idx);
-                        vert_count += 1;
-                    }
-                    draws.push((start, 6, false, 0));
-                }
-                HwPrim::Tri { v, clip, tex, semi, semi_mode } => {
-                    emit_params(&mut params, clip, tex.as_ref());
-                    for hv in &v {
-                        let col = [hv.r as f32 / 255.0, hv.g as f32 / 255.0, hv.b as f32 / 255.0];
-                        push_vert(&mut verts, hv.x as f32, hv.y as f32, col, hv.u as f32, hv.v as f32, idx);
-                        vert_count += 1;
-                    }
-                    draws.push((start, 3, semi, semi_mode & 3));
-                }
-            }
-            prim_count += 1;
-        }
-        if params.is_empty() {
-            emit_params(&mut params, [0, 0, 0, 0], None);
-        }
-        if verts.is_empty() {
-            push_vert(&mut verts, 0.0, 0.0, [0.0, 0.0, 0.0], 0.0, 0.0, 0);
-        }
+        // Flatten primitives (Fill/Tri; Upload/Copy affect VRAM only).
+        let (verts, params, draws) = flatten(prims);
+        self.draw_and_read(&verts, &params, &draws, disp)
+    }
 
+    /// Maintain VRAM entirely on the GPU from captured operations and render —
+    /// the "pure" path (no per-frame reseed from the software rasterizer). VRAM
+    /// persists across calls; the display is blit(VRAM) + this frame's geometry.
+    pub fn render_pure(&mut self, ops: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
+        self.apply_ops(ops);
+        self.render_current(ops, disp)
+    }
+
+    /// Render using the VRAM already resident on the GPU (does not apply ops).
+    /// Used when ops were accumulated separately (e.g. across a boot).
+    pub fn render_current(&self, ops: &[HwPrim], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
+        let (verts, params, draws) = flatten(ops);
+        self.draw_and_read(&verts, &params, &draws, disp)
+    }
+
+    /// Apply the VRAM-writing operations (uploads, fills, copies) to the GPU VRAM
+    /// texture. Draws are not applied here (they render to the display target).
+    pub fn apply_ops(&mut self, ops: &[HwPrim]) {
+        for op in ops {
+            match op {
+                HwPrim::Upload { x, y, w, h, data } => self.write_vram_region(*x, *y, *w, *h, data),
+                HwPrim::Fill { x, y, w, h, r, g, b } => {
+                    let color = to555_u16(*r, *g, *b);
+                    let solid = vec![color; ((*w).max(0) * (*h).max(0)) as usize];
+                    self.write_vram_region(*x, *y, *w, *h, &solid);
+                }
+                HwPrim::Copy { sx, sy, dx, dy, w, h } => self.copy_vram_region(*sx, *sy, *dx, *dy, *w, *h),
+                HwPrim::Tri { .. } => {}
+            }
+        }
+    }
+
+    fn write_vram_region(&self, x: i32, y: i32, w: i32, h: i32, data: &[u16]) {
+        if x < 0 || y < 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let (x, y, ow) = (x as u32, y as u32, w as u32);
+        if x >= VRAM_W || y >= VRAM_H || data.len() < (ow * h as u32) as usize {
+            return;
+        }
+        let cw = ow.min(VRAM_W - x);
+        let ch = (h as u32).min(VRAM_H - y);
+        let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.vram_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes,
+            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(ow * 2), rows_per_image: Some(h as u32) },
+            wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
+        );
+    }
+
+    fn copy_vram_region(&self, sx: i32, sy: i32, dx: i32, dy: i32, w: i32, h: i32) {
+        if sx < 0 || sy < 0 || dx < 0 || dy < 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let (sx, sy, dx, dy) = (sx as u32, sy as u32, dx as u32, dy as u32);
+        let w = (w as u32).min(VRAM_W - sx.min(VRAM_W)).min(VRAM_W - dx.min(VRAM_W));
+        let h = (h as u32).min(VRAM_H - sy.min(VRAM_H)).min(VRAM_H - dy.min(VRAM_H));
+        if w == 0 || h == 0 {
+            return;
+        }
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let src = wgpu::ImageCopyTexture {
+            texture: &self.vram_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: sx, y: sy, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let tmp = wgpu::ImageCopyTexture {
+            texture: &self.copy_temp,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        };
+        let dst = wgpu::ImageCopyTexture {
+            texture: &self.vram_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: dx, y: dy, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        enc.copy_texture_to_texture(src, tmp, size);
+        enc.copy_texture_to_texture(
+            wgpu::ImageCopyTexture { texture: &self.copy_temp, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            dst,
+            size,
+        );
+        self.queue.submit(std::iter::once(enc.finish()));
+    }
+
+    fn draw_and_read(&self, verts: &[u8], params: &[u8], draws: &[(u32, u32, bool, u32)], disp: [i32; 4]) -> (Vec<u8>, usize, usize) {
         let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("verts"),
             size: verts.len() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.queue.write_buffer(&vbuf, 0, &verts);
+        self.queue.write_buffer(&vbuf, 0, verts);
         let pbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("prim-params"),
             size: params.len() as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.queue.write_buffer(&pbuf, 0, &params);
+        self.queue.write_buffer(&pbuf, 0, params);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bg"),
@@ -483,7 +609,7 @@ impl HwRenderer {
             // seed the target with persistent VRAM, then draw this frame's prims
             rp.set_pipeline(&self.blit_pipeline);
             rp.draw(0..3, 0..1);
-            for &(start, count, semi, mode) in &draws {
+            for &(start, count, semi, mode) in draws {
                 if semi {
                     rp.set_pipeline(&self.pipelines[(mode + 1) as usize]);
                     let c = if mode == 0 { 0.5 } else if mode == 3 { 0.25 } else { 1.0 };

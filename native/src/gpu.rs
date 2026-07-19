@@ -108,13 +108,19 @@ pub struct TexParams {
     pub raw: bool,          // texture shown as-is (no vertex-color modulation)
 }
 
-/// A captured drawing primitive. When `Gpu::capture` is on, primitives are
-/// recorded here (in addition to being software-rasterized) so a wgpu backend
-/// can replay them. `semi`/`semi_mode` select the blend equation (0..3).
-#[derive(Clone, Copy)]
+/// A captured VRAM operation, recorded in submission order when `Gpu::capture`
+/// is on. Besides the drawn primitives (Fill/Tri), the operations that write
+/// VRAM directly — CPU→VRAM uploads and VRAM→VRAM copies — are captured too, so
+/// a backend can maintain VRAM entirely on the GPU. `semi`/`semi_mode` select
+/// the blend equation (0..3).
+#[derive(Clone)]
 pub enum HwPrim {
     Fill { x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8 },
     Tri { v: [HwVert; 3], clip: [i32; 4], tex: Option<TexParams>, semi: bool, semi_mode: u32 },
+    /// CPU→VRAM transfer: `data` is `w*h` 16-bit words, row-major.
+    Upload { x: i32, y: i32, w: i32, h: i32, data: Vec<u16> },
+    /// VRAM→VRAM copy.
+    Copy { sx: i32, sy: i32, dx: i32, dy: i32, w: i32, h: i32 },
 }
 
 pub struct Gpu {
@@ -163,6 +169,7 @@ pub struct Gpu {
     /// renderer (the software rasterizer still runs, as the correctness oracle).
     pub capture: bool,
     pub prims: Vec<HwPrim>,
+    cap_upload: Vec<u16>, // in-progress CPU→VRAM transfer pixels (row-major)
 }
 
 impl Default for Gpu {
@@ -209,6 +216,7 @@ impl Gpu {
             frame_ready: false,
             capture: false,
             prims: Vec::new(),
+            cap_upload: Vec::new(),
         }
     }
 
@@ -885,6 +893,9 @@ impl Gpu {
         if h == 0 {
             h = 512;
         }
+        if self.capture {
+            self.prims.push(HwPrim::Copy { sx, sy, dx, dy, w, h });
+        }
         let mut tmp = vec![0u16; (w * h) as usize];
         for y in 0..h {
             for x in 0..w {
@@ -912,15 +923,23 @@ impl Gpu {
         }
         self.copy = Some(CopyState { x: (dst & 0x3ff) as i32, y: ((dst >> 16) & 0x1ff) as i32, w, h, px: 0, py: 0 });
         self.mode = Mode::CopyIn;
+        if self.capture {
+            self.cap_upload.clear();
+        }
     }
     fn copy_in_word(&mut self, word: u32) {
         self.put_copy_pixel((word & 0xffff) as u16);
         self.put_copy_pixel(((word >> 16) & 0xffff) as u16);
-        if let Some(c) = &self.copy {
-            if c.py >= c.h {
-                self.mode = Mode::Command;
-                self.copy = None;
+        let done = matches!(&self.copy, Some(c) if c.py >= c.h);
+        if done {
+            if self.capture {
+                if let Some(c) = self.copy {
+                    let data = std::mem::take(&mut self.cap_upload);
+                    self.prims.push(HwPrim::Upload { x: c.x, y: c.y, w: c.w, h: c.h, data });
+                }
             }
+            self.mode = Mode::Command;
+            self.copy = None;
         }
     }
     fn put_copy_pixel(&mut self, px: u16) {
@@ -930,6 +949,9 @@ impl Gpu {
         };
         let idx = (((cy + cpy) & 511) as usize) * VRAM_W + (((cx + cpx) & 1023) as usize);
         self.vram[idx] = px;
+        if self.capture {
+            self.cap_upload.push(px);
+        }
         if let Some(c) = &mut self.copy {
             c.px += 1;
             if c.px >= c.w {

@@ -1,0 +1,26 @@
+[package]
+name = "psx-native"
+version = "0.1.0"
+edition = "2021"
+description = "Native PlayStation (PSX) emulator — Rust port of the JS reference core"
+
+[lib]
+name = "psx"
+path = "src/lib.rs"
+
+[[bin]]
+name = "psx"
+path = "src/main.rs"
+
+# The core (cpu/gpu/gte/...) has zero external dependencies so it compiles fast
+# and stays testable headlessly. Window/GPU/audio deps get added at the shell
+# milestone, behind their own modules.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1

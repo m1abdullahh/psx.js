@@ -152,6 +152,41 @@ pub fn render_textured_quad(psx: &mut Psx) {
     g.write_gp0(63 | (63 << 8)); // uv3 = (63,63)
 }
 
+/// Semi-transparency + sprite demo: a gray background with an opaque white band
+/// (drawn as a *sprite*), then four white semi-transparent quads — one per PSX
+/// blend mode (B/2+F/2, B+F, B-F, B+F/4). Each mode blends white over the scene
+/// differently: mid-gray, white, black, and a slight lift.
+pub fn render_blend_demo(psx: &mut Psx) {
+    let g = &mut psx.bus.gpu;
+
+    g.write_gp0((0xe3 << 24) | 0);
+    g.write_gp0((0xe4 << 24) | (319 | (239 << 10)));
+    g.write_gp0((0xe5 << 24) | 0);
+
+    // background fill (mid grey)
+    g.write_gp0(0x0260_6060);
+    g.write_gp0(pack16(0, 0));
+    g.write_gp0(pack16(320, 240));
+
+    // opaque white horizontal band, drawn as a flat sprite (0x60)
+    g.write_gp0(0x60ff_ffff);
+    g.write_gp0(pack16(0, 100));
+    g.write_gp0(pack16(320, 40));
+
+    // four white semi-transparent quads, one per blend mode
+    for m in 0..4u32 {
+        g.write_gp0((0xe1 << 24) | (m << 5)); // draw mode: semi-transparency mode = m
+        let x0 = (20 + (m as i32) * 80) as u32;
+        let x1 = x0 + 60;
+        let (y0, y1) = (20u32, 220u32);
+        g.write_gp0(0x2aff_ffff); // semi-transparent flat quad, white
+        g.write_gp0(pack16(x0, y0));
+        g.write_gp0(pack16(x1, y0));
+        g.write_gp0(pack16(x0, y1));
+        g.write_gp0(pack16(x1, y1));
+    }
+}
+
 /// A 4-bit **palettized** (CLUT) texture demo — the format most PSX games use.
 /// Uploads a 16-colour palette + a 4-bit indexed texture, then draws it. This is
 /// the path that exercises the fragment shader's CLUT lookup.

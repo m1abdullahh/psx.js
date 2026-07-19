@@ -8,6 +8,7 @@
 //! hardware renderer (which rasterizes PSX primitives on the GPU directly) is a
 //! separate backend that can render into this same `pixels` wgpu context.
 
+use crate::hw_renderer::HwRenderer;
 use pixels::{Pixels, SurfaceTexture};
 use psx::demo::render_cube;
 use psx::disc::Disc;
@@ -27,7 +28,7 @@ pub enum Source {
 
 type BoxErr = Box<dyn std::error::Error>;
 
-pub fn run(source: Source) -> Result<(), BoxErr> {
+pub fn run(source: Source, hw: bool) -> Result<(), BoxErr> {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("PSX — native")
@@ -62,6 +63,10 @@ pub fn run(source: Source) -> Result<(), BoxErr> {
         Pixels::new(bw, bh, surface)?
     };
 
+    // When `hw`, primitives are rasterized on the GPU by this renderer instead of
+    // presenting the software framebuffer directly.
+    let mut hw_renderer = if hw { Some(HwRenderer::new()) } else { None };
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Poll;
         match event {
@@ -88,22 +93,42 @@ pub fn run(source: Source) -> Result<(), BoxErr> {
             },
             Event::MainEventsCleared => window.request_redraw(),
             Event::RedrawRequested(_) => {
-                let frame = match &source {
-                    Source::Cube => {
-                        render_cube(&mut psx, angle);
-                        angle += 0.03;
-                        psx.bus.gpu.get_rgba()
+                let (data, w, h): (Vec<u8>, usize, usize) = if let Some(r) = &mut hw_renderer {
+                    // hardware path: advance one frame (capturing primitives while
+                    // the software rasterizer keeps VRAM current), then rasterize
+                    // the captured primitives on the GPU.
+                    psx.bus.gpu.prims.clear();
+                    psx.bus.gpu.capture = true;
+                    match &source {
+                        Source::Cube => {
+                            render_cube(&mut psx, angle);
+                            angle += 0.03;
+                        }
+                        _ => {
+                            psx.run_frame();
+                        }
                     }
-                    // Exe and Boot both advance the emulator one frame per redraw
-                    _ => psx.run_frame(),
+                    let disp = psx.bus.gpu.display_rect();
+                    r.render(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram())
+                } else {
+                    // software path
+                    let frame = match &source {
+                        Source::Cube => {
+                            render_cube(&mut psx, angle);
+                            angle += 0.03;
+                            psx.bus.gpu.get_rgba()
+                        }
+                        // Exe and Boot both advance the emulator one frame per redraw
+                        _ => psx.run_frame(),
+                    };
+                    (frame.data, frame.width, frame.height)
                 };
-                if frame.width as u32 != bw || frame.height as u32 != bh {
-                    bw = frame.width as u32;
-                    bh = frame.height as u32;
+                if w as u32 != bw || h as u32 != bh {
+                    bw = w as u32;
+                    bh = h as u32;
                     let _ = pixels.resize_buffer(bw, bh);
                 }
-                // frame.data is exactly bw*bh*4 RGBA bytes
-                pixels.frame_mut().copy_from_slice(&frame.data);
+                pixels.frame_mut().copy_from_slice(&data);
                 if pixels.render().is_err() {
                     *control_flow = ControlFlow::Exit;
                 }

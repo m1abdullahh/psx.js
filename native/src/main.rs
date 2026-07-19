@@ -6,7 +6,7 @@
 //   psx --png <out> <target> [frames]
 //                            headless screenshot; target = "cube" or a .exe path
 
-use psx::demo::{render_clut_quad, render_cube, render_textured_quad};
+use psx::demo::{render_blend_demo, render_clut_quad, render_cube, render_textured_quad};
 use psx::disc::Disc;
 use psx::exe::DEFAULT_SP;
 use psx::png::encode_png;
@@ -21,15 +21,18 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--tty") => run_tty(args.get(2).map(|s| s.as_str())),
         Some("--png") => screenshot(&args[2..]),
-        Some("--boot") => boot_window(&args[2..]),
+        Some("--boot") => boot_window(&args[2..], false),
+        Some("--hw-boot") => boot_window(&args[2..], true),
         Some("--boot-png") => boot(&args[2..]),
         Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
         Some("--hw-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/cube_compare.png"), |p| render_cube(p, 0.6)),
         Some("--tex-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/tex_compare.png"), render_textured_quad),
         Some("--clut-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/clut_compare.png"), render_clut_quad),
-        Some("--cube") => shell::run(shell::Source::Cube).unwrap_or_else(fail),
+        Some("--blend-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/blend_compare.png"), render_blend_demo),
+        Some("--cube") => shell::run(shell::Source::Cube, false).unwrap_or_else(fail),
+        Some("--hw-cube") => shell::run(shell::Source::Cube, true).unwrap_or_else(fail),
         Some(path) if !path.starts_with("--") => {
-            shell::run(shell::Source::Exe(path.to_string())).unwrap_or_else(fail)
+            shell::run(shell::Source::Exe(path.to_string()), false).unwrap_or_else(fail)
         }
         _ => {
             eprintln!(
@@ -116,14 +119,14 @@ fn run_tty(path: Option<&str>) {
 
 /// Boot a real BIOS (optionally with a disc) live in the native window.
 ///   psx --boot <bios.bin> [disc.bin]
-fn boot_window(args: &[String]) {
+fn boot_window(args: &[String], hw: bool) {
     if args.is_empty() {
         eprintln!("usage: psx --boot <bios.bin> [disc.bin]");
         std::process::exit(2);
     }
     let bios = args[0].clone();
     let disc = args.get(1).filter(|s| s.as_str() != "-").cloned();
-    shell::run(shell::Source::Boot { bios, disc }).unwrap_or_else(fail);
+    shell::run(shell::Source::Boot { bios, disc }, hw).unwrap_or_else(fail);
 }
 
 /// Boot a real BIOS (optionally with a disc) for N steps, then screenshot the
@@ -184,7 +187,7 @@ fn hw_screenshot(out: Option<&str>) {
     let prims = psx.bus.gpu.prims.clone();
     let disp = psx.bus.gpu.display_rect();
     eprintln!("captured {} primitives; rendering on GPU…", prims.len());
-    let (rgba, w, h) = hw_renderer::render(&prims, disp, psx.bus.gpu.vram());
+    let (rgba, w, h) = hw_renderer::render_once(&prims, disp, psx.bus.gpu.vram());
     let png = encode_png(&rgba, w, h);
     fs::write(out, &png).unwrap();
     eprintln!("wrote {out} ({w}x{h}, {} bytes)", png.len());
@@ -201,7 +204,7 @@ fn compare(out: &str, render_fn: impl Fn(&mut Psx)) {
     hw.bus.gpu.capture = true;
     render_fn(&mut hw);
     let prims = hw.bus.gpu.prims.clone();
-    let (rgba_hw, w, h) = hw_renderer::render(&prims, hw.bus.gpu.display_rect(), hw.bus.gpu.vram());
+    let (rgba_hw, w, h) = hw_renderer::render_once(&prims, hw.bus.gpu.display_rect(), hw.bus.gpu.vram());
 
     let (cw, ch) = (f_sw.width, f_sw.height);
     assert_eq!((w, h), (cw, ch));

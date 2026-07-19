@@ -106,17 +106,15 @@ pub struct TexParams {
     pub win_off: [i32; 2],  // texture-window offset (x, y)
     pub depth: u32,         // 0 = 4-bit CLUT, 1 = 8-bit CLUT, 2/3 = 15-bit direct
     pub raw: bool,          // texture shown as-is (no vertex-color modulation)
-    pub semi: bool,         // semi-transparent
-    pub semi_mode: u32,     // blend equation (0..3)
 }
 
 /// A captured drawing primitive. When `Gpu::capture` is on, primitives are
 /// recorded here (in addition to being software-rasterized) so a wgpu backend
-/// can replay them.
+/// can replay them. `semi`/`semi_mode` select the blend equation (0..3).
 #[derive(Clone, Copy)]
 pub enum HwPrim {
     Fill { x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8 },
-    Tri { v: [HwVert; 3], clip: [i32; 4], tex: Option<TexParams> },
+    Tri { v: [HwVert; 3], clip: [i32; 4], tex: Option<TexParams>, semi: bool, semi_mode: u32 },
 }
 
 pub struct Gpu {
@@ -512,15 +510,14 @@ impl Gpu {
                     win_off: [self.tex_win_off_x, self.tex_win_off_y],
                     depth: self.tex_depth,
                     raw,
-                    semi,
-                    semi_mode: self.semi_mode,
                 })
             } else {
                 None
             };
-            self.prims.push(HwPrim::Tri { v: [hv(&vlist[0]), hv(&vlist[1]), hv(&vlist[2])], clip, tex: texp });
+            let sm = self.semi_mode;
+            self.prims.push(HwPrim::Tri { v: [hv(&vlist[0]), hv(&vlist[1]), hv(&vlist[2])], clip, tex: texp, semi, semi_mode: sm });
             if verts == 4 {
-                self.prims.push(HwPrim::Tri { v: [hv(&vlist[1]), hv(&vlist[2]), hv(&vlist[3])], clip, tex: texp });
+                self.prims.push(HwPrim::Tri { v: [hv(&vlist[1]), hv(&vlist[2]), hv(&vlist[3])], clip, tex: texp, semi, semi_mode: sm });
             }
         }
         self.fill_triangle(vlist[0], vlist[1], vlist[2], opts);
@@ -741,6 +738,28 @@ impl Gpu {
         let b = ((color >> 16) & 0xff) as f64;
         let clut_x = ((clut & 0x3f) * 16) as i32;
         let clut_y = ((clut >> 6) & 0x1ff) as i32;
+        if self.capture {
+            let clip = [self.draw_x0, self.draw_y0, self.draw_x1, self.draw_y1];
+            let (cr, cg, cb) = ((color & 0xff) as u8, ((color >> 8) & 0xff) as u8, ((color >> 16) & 0xff) as u8);
+            let mk = |px: i32, py: i32, pu: i32, pv: i32| HwVert { x: px, y: py, r: cr, g: cg, b: cb, u: pu, v: pv };
+            let (tl, tr2, bl, br) =
+                (mk(x, y, u0, v0), mk(x + w, y, u0 + w, v0), mk(x, y + h, u0, v0 + h), mk(x + w, y + h, u0 + w, v0 + h));
+            let texp = if tex {
+                Some(TexParams {
+                    texpage: [self.tex_page_x, self.tex_page_y],
+                    clut: [clut_x, clut_y],
+                    win_mask: [self.tex_win_mask_x, self.tex_win_mask_y],
+                    win_off: [self.tex_win_off_x, self.tex_win_off_y],
+                    depth: self.tex_depth,
+                    raw,
+                })
+            } else {
+                None
+            };
+            let sm = self.semi_mode;
+            self.prims.push(HwPrim::Tri { v: [tl, tr2, bl], clip, tex: texp, semi, semi_mode: sm });
+            self.prims.push(HwPrim::Tri { v: [tr2, br, bl], clip, tex: texp, semi, semi_mode: sm });
+        }
         for dy in 0..h {
             for dx in 0..w {
                 let out;

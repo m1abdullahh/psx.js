@@ -83,6 +83,27 @@ pub struct Frame {
     pub height: usize,
 }
 
+/// A captured GPU vertex (VRAM-space position + PSX vertex color channels), for
+/// the hardware renderer to rasterize on the GPU.
+#[derive(Clone, Copy)]
+pub struct HwVert {
+    pub x: i32,
+    pub y: i32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// A captured drawing primitive. When `Gpu::capture` is on, primitives are
+/// recorded here (in addition to being software-rasterized) so a wgpu backend
+/// can replay them. Textured primitives are not yet captured with texture data —
+/// only flat/gouraud color, enough to drive the untextured demo path.
+#[derive(Clone, Copy)]
+pub enum HwPrim {
+    Fill { x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8 },
+    Tri { v: [HwVert; 3], clip: [i32; 4] },
+}
+
 pub struct Gpu {
     vram: Box<[u16]>,
 
@@ -124,6 +145,11 @@ pub struct Gpu {
     gpustat: u32,
 
     pub frame_ready: bool,
+
+    /// When true, drawing primitives are recorded into `prims` for the hardware
+    /// renderer (the software rasterizer still runs, as the correctness oracle).
+    pub capture: bool,
+    pub prims: Vec<HwPrim>,
 }
 
 impl Default for Gpu {
@@ -168,7 +194,14 @@ impl Gpu {
             disp_h: 240,
             gpustat: 0x1c00_0000,
             frame_ready: false,
+            capture: false,
+            prims: Vec::new(),
         }
+    }
+
+    /// The displayed VRAM window as [x, y, w, h].
+    pub fn display_rect(&self) -> [i32; 4] {
+        [self.disp_x, self.disp_y, self.disp_w as i32, self.disp_h as i32]
     }
 
     // ---- register interface ------------------------------------------------
@@ -374,6 +407,17 @@ impl Gpu {
         let y = ((self.fifo[1] >> 16) & 0x1ff) as i32;
         let w = (((self.fifo[2] & 0x3ff) + 0xf) & !0xf) as i32;
         let h = ((self.fifo[2] >> 16) & 0x1ff) as i32;
+        if self.capture {
+            self.prims.push(HwPrim::Fill {
+                x,
+                y,
+                w,
+                h,
+                r: (f0 & 0xff) as u8,
+                g: ((f0 >> 8) & 0xff) as u8,
+                b: ((f0 >> 16) & 0xff) as u8,
+            });
+        }
         for dy in 0..h {
             for dx in 0..w {
                 let idx = (((y + dy) & 511) as usize) * VRAM_W + (((x + dx) & 1023) as usize);
@@ -434,6 +478,14 @@ impl Gpu {
         }
 
         let opts = PolyOpts { tex, gou, semi, raw, clut };
+        if self.capture {
+            let clip = [self.draw_x0, self.draw_y0, self.draw_x1, self.draw_y1];
+            let hv = |v: &Vertex| HwVert { x: v.x, y: v.y, r: v.r as u8, g: v.g as u8, b: v.b as u8 };
+            self.prims.push(HwPrim::Tri { v: [hv(&vlist[0]), hv(&vlist[1]), hv(&vlist[2])], clip });
+            if verts == 4 {
+                self.prims.push(HwPrim::Tri { v: [hv(&vlist[1]), hv(&vlist[2]), hv(&vlist[3])], clip });
+            }
+        }
         self.fill_triangle(vlist[0], vlist[1], vlist[2], opts);
         if verts == 4 {
             self.fill_triangle(vlist[1], vlist[2], vlist[3], opts);

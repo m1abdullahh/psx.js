@@ -1087,6 +1087,7 @@ name = "psx-native"
 version = "0.1.0"
 dependencies = [
  "pixels",
+ "pollster",
  "winit",
 ]
 

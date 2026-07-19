@@ -13,6 +13,7 @@ use psx::png::encode_png;
 use psx::psx::Psx;
 use std::fs;
 
+mod hw_renderer;
 mod shell;
 
 fn main() {
@@ -21,6 +22,8 @@ fn main() {
         Some("--tty") => run_tty(args.get(2).map(|s| s.as_str())),
         Some("--png") => screenshot(&args[2..]),
         Some("--boot") => boot(&args[2..]),
+        Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
+        Some("--hw-compare") => hw_compare(args.get(2).map(|s| s.as_str())),
         Some("--cube") => shell::run(shell::Source::Cube).unwrap_or_else(fail),
         Some(path) if !path.starts_with("--") => {
             shell::run(shell::Source::Exe(path.to_string())).unwrap_or_else(fail)
@@ -144,6 +147,50 @@ fn boot(args: &[String]) {
     let png = encode_png(&frame.data, frame.width, frame.height);
     let _ = fs::write(out, &png);
     eprintln!("wrote {out} ({}x{})", frame.width, frame.height);
+}
+
+/// Render the cube through the *hardware* renderer (wgpu, offscreen) and write a
+/// PNG — the GPU-rasterized counterpart of the software `--png cube` path.
+fn hw_screenshot(out: Option<&str>) {
+    let out = out.unwrap_or("/tmp/cube_hw.png");
+    let mut psx = Psx::new();
+    psx.bus.gpu.capture = true;
+    render_cube(&mut psx, 0.6);
+    let prims = psx.bus.gpu.prims.clone();
+    let disp = psx.bus.gpu.display_rect();
+    eprintln!("captured {} primitives; rendering on GPU…", prims.len());
+    let (rgba, w, h) = hw_renderer::render(&prims, disp);
+    let png = encode_png(&rgba, w, h);
+    fs::write(out, &png).unwrap();
+    eprintln!("wrote {out} ({w}x{h}, {} bytes)", png.len());
+}
+
+/// Render the cube both ways and stitch them side by side (software | hardware)
+/// to show the two backends agree.
+fn hw_compare(out: Option<&str>) {
+    let out = out.unwrap_or("/tmp/cube_compare.png");
+
+    let mut sw = Psx::new();
+    render_cube(&mut sw, 0.6);
+    let f_sw = sw.bus.gpu.get_rgba();
+
+    let mut hw = Psx::new();
+    hw.bus.gpu.capture = true;
+    render_cube(&mut hw, 0.6);
+    let (rgba_hw, w, h) = hw_renderer::render(&hw.bus.gpu.prims.clone(), hw.bus.gpu.display_rect());
+
+    let (cw, ch) = (f_sw.width, f_sw.height);
+    assert_eq!((w, h), (cw, ch));
+    let stitched_w = cw * 2;
+    let mut out_rgba = vec![0u8; stitched_w * ch * 4];
+    for y in 0..ch {
+        let row = y * stitched_w * 4;
+        out_rgba[row..row + cw * 4].copy_from_slice(&f_sw.data[y * cw * 4..(y + 1) * cw * 4]);
+        out_rgba[row + cw * 4..row + cw * 8].copy_from_slice(&rgba_hw[y * cw * 4..(y + 1) * cw * 4]);
+    }
+    let png = encode_png(&out_rgba, stitched_w, ch);
+    fs::write(out, &png).unwrap();
+    eprintln!("wrote {out} ({stitched_w}x{ch}) — left: software rasterizer, right: wgpu hardware");
 }
 
 /// Headless screenshot: render a target and write a PNG of the display window.

@@ -35,8 +35,16 @@ struct Prim {
     _pad: u32,
 };
 
+struct Config {
+    scale: u32, // internal-resolution multiplier (1 = native)
+    _p0: u32,
+    _p1: u32,
+    _p2: u32,
+};
+
 @group(0) @binding(0) var vram: texture_2d<u32>;
 @group(0) @binding(1) var<storage, read> prims: array<Prim>;
+@group(0) @binding(2) var<uniform> config: Config;
 
 struct VSOut {
     @builtin(position) pos: vec4<f32>,
@@ -69,7 +77,7 @@ fn blit_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 }
 @fragment
 fn blit_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let px = vram_load(i32(pos.x), i32(pos.y));
+    let px = vram_load(i32(pos.x) / i32(config.scale), i32(pos.y) / i32(config.scale));
     let r = f32((px & 0x1fu) << 3u) / 255.0;
     let g = f32(((px >> 5u) & 0x1fu) << 3u) / 255.0;
     let b = f32(((px >> 10u) & 0x1fu) << 3u) / 255.0;
@@ -80,8 +88,9 @@ fn blit_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs(in: VSOut) -> @location(0) vec4<f32> {
     let p = prims[in.prim_idx];
 
-    let px = i32(floor(in.pos.x));
-    let py = i32(floor(in.pos.y));
+    // fragment position is in upscaled pixels; the clip rect is in native VRAM.
+    let px = i32(floor(in.pos.x)) / i32(config.scale);
+    let py = i32(floor(in.pos.y)) / i32(config.scale);
     if (px < p.clip.x || px > p.clip.z || py < p.clip.y || py > p.clip.w) {
         discard;
     }
@@ -192,11 +201,15 @@ pub struct HwRenderer {
     bgl: wgpu::BindGroupLayout,
     pipelines: [wgpu::RenderPipeline; 5], // [opaque, mode0, mode1, mode2, mode3]
     blit_pipeline: wgpu::RenderPipeline,  // seeds the target from persistent VRAM
+    config_buf: wgpu::Buffer,
     readback: wgpu::Buffer,
+    scale: u32, // internal-resolution multiplier
 }
 
 impl HwRenderer {
-    pub fn new() -> Self {
+    pub fn new(scale: u32) -> Self {
+        let scale = scale.max(1);
+        let (tw, th) = (VRAM_W * scale, VRAM_H * scale);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
             ..Default::default()
@@ -217,9 +230,10 @@ impl HwRenderer {
         ))
         .expect("no wgpu device");
 
+        // Render target is the upscaled framebuffer (native VRAM * scale).
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
-            size: wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -264,8 +278,26 @@ impl HwRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
+
+        let config_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("config"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&config_buf, 0, &[scale, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("psx-hw-shader"),
@@ -346,12 +378,12 @@ impl HwRenderer {
 
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: (VRAM_W * 4 * VRAM_H) as u64,
+            size: (tw * 4 * th) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
 
-        HwRenderer { device, queue, target, target_view, vram_tex, vram_view, bgl, pipelines, blit_pipeline, readback }
+        HwRenderer { device, queue, target, target_view, vram_tex, vram_view, bgl, pipelines, blit_pipeline, config_buf, readback, scale }
     }
 
     /// Render `prims` (sampling `vram` for textures) and return the RGBA bytes of
@@ -431,6 +463,7 @@ impl HwRenderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.vram_view) },
                 wgpu::BindGroupEntry { binding: 1, resource: pbuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.config_buf.as_entire_binding() },
             ],
         });
 
@@ -461,7 +494,8 @@ impl HwRenderer {
                 rp.draw(start..(start + count), 0..1);
             }
         }
-        let bpr = VRAM_W * 4;
+        let (tw, th) = (VRAM_W * self.scale, VRAM_H * self.scale);
+        let bpr = tw * 4;
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {
                 texture: &self.target,
@@ -471,9 +505,9 @@ impl HwRenderer {
             },
             wgpu::ImageCopyBuffer {
                 buffer: &self.readback,
-                layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(VRAM_H) },
+                layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(th) },
             },
-            wgpu::Extent3d { width: VRAM_W, height: VRAM_H, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
         );
         self.queue.submit(std::iter::once(encoder.finish()));
 
@@ -486,14 +520,20 @@ impl HwRenderer {
         rx.recv().unwrap().unwrap();
         let mapped = slice.get_mapped_range();
 
-        let (dx, dy, dw, dh) = (disp[0].max(0) as usize, disp[1].max(0) as usize, disp[2] as usize, disp[3] as usize);
+        // Crop the display window, scaled up to internal resolution.
+        let s = self.scale as usize;
+        let stride = tw as usize; // target row width in pixels
+        let (dx, dy, dw, dh) = (
+            disp[0].max(0) as usize * s,
+            disp[1].max(0) as usize * s,
+            disp[2] as usize * s,
+            disp[3] as usize * s,
+        );
         let mut out = vec![0u8; dw * dh * 4];
         for y in 0..dh {
-            for x in 0..dw {
-                let src = ((dy + y) * VRAM_W as usize + (dx + x)) * 4;
-                let dst = (y * dw + x) * 4;
-                out[dst..dst + 4].copy_from_slice(&mapped[src..src + 4]);
-            }
+            let src = ((dy + y) * stride + dx) * 4;
+            let dst = y * dw * 4;
+            out[dst..dst + dw * 4].copy_from_slice(&mapped[src..src + dw * 4]);
         }
         drop(mapped);
         self.readback.unmap();
@@ -502,6 +542,6 @@ impl HwRenderer {
 }
 
 /// One-shot render (creates a fresh device) — for headless screenshots.
-pub fn render_once(prims: &[HwPrim], disp: [i32; 4], vram: &[u16]) -> (Vec<u8>, usize, usize) {
-    HwRenderer::new().render(prims, disp, vram)
+pub fn render_once(prims: &[HwPrim], disp: [i32; 4], vram: &[u16], scale: u32) -> (Vec<u8>, usize, usize) {
+    HwRenderer::new(scale).render(prims, disp, vram)
 }

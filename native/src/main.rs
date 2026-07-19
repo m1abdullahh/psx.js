@@ -21,19 +21,24 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--tty") => run_tty(args.get(2).map(|s| s.as_str())),
         Some("--png") => screenshot(&args[2..]),
-        Some("--boot") => boot_window(&args[2..], false),
-        Some("--hw-boot") => boot_window(&args[2..], true),
+        Some("--boot") => boot_window(&args[2..], 0),
+        Some("--hw-boot") => boot_window(&args[2..], 3),
         Some("--boot-png") => boot(&args[2..]),
         Some("--hw-boot-png") => hw_boot(&args[2..]),
         Some("--hw-png") => hw_screenshot(args.get(2).map(|s| s.as_str())),
+        Some("--hw-upscale") => hw_upscale(&args[2..]),
+        Some("--upscale-compare") => upscale_compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/upscale_compare.png")),
         Some("--hw-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/cube_compare.png"), |p| render_cube(p, 0.6)),
         Some("--tex-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/tex_compare.png"), render_textured_quad),
         Some("--clut-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/clut_compare.png"), render_clut_quad),
         Some("--blend-compare") => compare(args.get(2).map(|s| s.as_str()).unwrap_or("/tmp/blend_compare.png"), render_blend_demo),
-        Some("--cube") => shell::run(shell::Source::Cube, false).unwrap_or_else(fail),
-        Some("--hw-cube") => shell::run(shell::Source::Cube, true).unwrap_or_else(fail),
+        Some("--cube") => shell::run(shell::Source::Cube, 0).unwrap_or_else(fail),
+        Some("--hw-cube") => {
+            let scale = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
+            shell::run(shell::Source::Cube, scale).unwrap_or_else(fail)
+        }
         Some(path) if !path.starts_with("--") => {
-            shell::run(shell::Source::Exe(path.to_string()), false).unwrap_or_else(fail)
+            shell::run(shell::Source::Exe(path.to_string()), 0).unwrap_or_else(fail)
         }
         _ => {
             eprintln!(
@@ -120,14 +125,14 @@ fn run_tty(path: Option<&str>) {
 
 /// Boot a real BIOS (optionally with a disc) live in the native window.
 ///   psx --boot <bios.bin> [disc.bin]
-fn boot_window(args: &[String], hw: bool) {
+fn boot_window(args: &[String], hw_scale: u32) {
     if args.is_empty() {
         eprintln!("usage: psx --boot <bios.bin> [disc.bin]");
         std::process::exit(2);
     }
     let bios = args[0].clone();
     let disc = args.get(1).filter(|s| s.as_str() != "-").cloned();
-    shell::run(shell::Source::Boot { bios, disc }, hw).unwrap_or_else(fail);
+    shell::run(shell::Source::Boot { bios, disc }, hw_scale).unwrap_or_else(fail);
 }
 
 /// Boot a real BIOS (optionally with a disc) for N steps, then screenshot the
@@ -201,9 +206,56 @@ fn hw_boot(args: &[String]) {
     psx.run_frame();
     let disp = psx.bus.gpu.display_rect();
     eprintln!("captured {} primitives in the post-boot frame", psx.bus.gpu.prims.len());
-    let (rgba, w, h) = hw_renderer::render_once(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram());
+    let (rgba, w, h) = hw_renderer::render_once(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram(), 1);
     fs::write(out, encode_png(&rgba, w, h)).unwrap();
     eprintln!("wrote {out} ({w}x{h})");
+}
+
+/// Render the cube through the hardware renderer at an internal-resolution
+/// multiplier and write a PNG — shows the upscaling (sharper-than-native edges).
+///   psx --hw-upscale <out.png> [scale]
+fn hw_upscale(args: &[String]) {
+    let out = args.first().map(|s| s.as_str()).unwrap_or("/tmp/cube_upscale.png");
+    let scale: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(4);
+    let mut psx = Psx::new();
+    psx.bus.gpu.capture = true;
+    render_cube(&mut psx, 0.6);
+    let disp = psx.bus.gpu.display_rect();
+    let (rgba, w, h) = hw_renderer::render_once(&psx.bus.gpu.prims, disp, psx.bus.gpu.vram(), scale);
+    fs::write(out, encode_png(&rgba, w, h)).unwrap();
+    eprintln!("wrote {out} ({w}x{h}, {scale}x internal resolution)");
+}
+
+/// Show the upscaling: native (1x) blown up 4x with nearest-neighbour (stays
+/// blocky) beside a true 4x internal-resolution render (smooth edges).
+fn upscale_compare(out: &str) {
+    let mut psx = Psx::new();
+    psx.bus.gpu.capture = true;
+    render_cube(&mut psx, 0.6);
+    let disp = psx.bus.gpu.display_rect();
+    let prims = psx.bus.gpu.prims.clone();
+    let vram = psx.bus.gpu.vram();
+    let (rgba1, w1, _h1) = hw_renderer::render_once(&prims, disp, vram, 1);
+    let (rgba4, w4, h4) = hw_renderer::render_once(&prims, disp, vram, 4);
+
+    let sx = w4 / w1; // 4
+    let mut up = vec![0u8; w4 * h4 * 4];
+    for y in 0..h4 {
+        for x in 0..w4 {
+            let s = ((y / sx) * w1 + (x / sx)) * 4;
+            let d = (y * w4 + x) * 4;
+            up[d..d + 4].copy_from_slice(&rgba1[s..s + 4]);
+        }
+    }
+    let sw = w4 * 2;
+    let mut out_rgba = vec![0u8; sw * h4 * 4];
+    for y in 0..h4 {
+        let row = y * sw * 4;
+        out_rgba[row..row + w4 * 4].copy_from_slice(&up[y * w4 * 4..(y + 1) * w4 * 4]);
+        out_rgba[row + w4 * 4..row + w4 * 8].copy_from_slice(&rgba4[y * w4 * 4..(y + 1) * w4 * 4]);
+    }
+    fs::write(out, encode_png(&out_rgba, sw, h4)).unwrap();
+    eprintln!("wrote {out} ({sw}x{h4}) — left: native x4 (blocky), right: 4x internal res");
 }
 
 /// Render the cube through the *hardware* renderer (wgpu, offscreen) and write a
@@ -216,7 +268,7 @@ fn hw_screenshot(out: Option<&str>) {
     let prims = psx.bus.gpu.prims.clone();
     let disp = psx.bus.gpu.display_rect();
     eprintln!("captured {} primitives; rendering on GPU…", prims.len());
-    let (rgba, w, h) = hw_renderer::render_once(&prims, disp, psx.bus.gpu.vram());
+    let (rgba, w, h) = hw_renderer::render_once(&prims, disp, psx.bus.gpu.vram(), 1);
     let png = encode_png(&rgba, w, h);
     fs::write(out, &png).unwrap();
     eprintln!("wrote {out} ({w}x{h}, {} bytes)", png.len());
@@ -233,7 +285,7 @@ fn compare(out: &str, render_fn: impl Fn(&mut Psx)) {
     hw.bus.gpu.capture = true;
     render_fn(&mut hw);
     let prims = hw.bus.gpu.prims.clone();
-    let (rgba_hw, w, h) = hw_renderer::render_once(&prims, hw.bus.gpu.display_rect(), hw.bus.gpu.vram());
+    let (rgba_hw, w, h) = hw_renderer::render_once(&prims, hw.bus.gpu.display_rect(), hw.bus.gpu.vram(), 1);
 
     let (cw, ch) = (f_sw.width, f_sw.height);
     assert_eq!((w, h), (cw, ch));

@@ -28,7 +28,9 @@ pub enum Source {
 
 type BoxErr = Box<dyn std::error::Error>;
 
-pub fn run(source: Source, hw: bool) -> Result<(), BoxErr> {
+/// `hw_scale` = 0 uses the software rasterizer; >= 1 uses the hardware renderer
+/// at that internal-resolution multiplier.
+pub fn run(source: Source, hw_scale: u32) -> Result<(), BoxErr> {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("PSX — native")
@@ -63,9 +65,9 @@ pub fn run(source: Source, hw: bool) -> Result<(), BoxErr> {
         Pixels::new(bw, bh, surface)?
     };
 
-    // When `hw`, primitives are rasterized on the GPU by this renderer instead of
-    // presenting the software framebuffer directly.
-    let mut hw_renderer = if hw { Some(HwRenderer::new()) } else { None };
+    // When hw_scale > 0, primitives are rasterized on the GPU (at that internal
+    // resolution) instead of presenting the software framebuffer directly.
+    let mut hw_renderer = if hw_scale > 0 { Some(HwRenderer::new(hw_scale)) } else { None };
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Poll;

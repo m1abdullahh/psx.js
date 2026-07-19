@@ -7,6 +7,7 @@
 //                            headless screenshot; target = "cube" or a .exe path
 
 use psx::demo::render_cube;
+use psx::disc::Disc;
 use psx::exe::DEFAULT_SP;
 use psx::png::encode_png;
 use psx::psx::Psx;
@@ -19,6 +20,7 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("--tty") => run_tty(args.get(2).map(|s| s.as_str())),
         Some("--png") => screenshot(&args[2..]),
+        Some("--boot") => boot(&args[2..]),
         Some("--cube") => shell::run(shell::Source::Cube).unwrap_or_else(fail),
         Some(path) if !path.starts_with("--") => {
             shell::run(shell::Source::Exe(path.to_string())).unwrap_or_else(fail)
@@ -94,6 +96,54 @@ fn run_tty(path: Option<&str>) {
         }
     }
     eprintln!("\n--- {steps} steps{} ---", if hang { ", hang" } else { "" });
+}
+
+/// Boot a real BIOS (optionally with a disc) for N steps, then screenshot the
+/// display and report how far the boot got. Mirrors tools/boot-cd.js.
+///   psx --boot <bios.bin> [disc.bin|-] [steps] [out.png]
+fn boot(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("usage: psx --boot <bios.bin> [disc.bin|-] [steps] [out.png]");
+        std::process::exit(2);
+    }
+    let bios = fs::read(&args[0]).unwrap_or_else(|e| {
+        eprintln!("cannot read {}: {e}", args[0]);
+        std::process::exit(2);
+    });
+    let disc_arg = args.get(1).map(|s| s.as_str()).unwrap_or("-");
+    let steps: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(60_000_000);
+    let out = args.get(3).map(|s| s.as_str()).unwrap_or("/tmp/boot.png");
+
+    let mut psx = Psx::new();
+    psx.load_bios(&bios);
+    if disc_arg != "-" {
+        let bytes = fs::read(disc_arg).unwrap_or_else(|e| {
+            eprintln!("cannot read {disc_arg}: {e}");
+            std::process::exit(2);
+        });
+        eprintln!("disc: {} sectors", bytes.len() / 2352);
+        psx.load_disc(Disc::new(bytes));
+    }
+
+    for _ in 0..steps {
+        psx.step();
+    }
+
+    let nonblank = psx.bus.gpu.vram().iter().filter(|&&p| p != 0).count();
+    eprintln!("final PC = 0x{:08x}", psx.cpu.pc);
+    eprintln!("VRAM non-blank pixels = {nonblank}");
+
+    // raw VRAM dump (little-endian u16) for byte comparison against the JS reference
+    let mut vbytes = Vec::with_capacity(psx.bus.gpu.vram().len() * 2);
+    for &w in psx.bus.gpu.vram() {
+        vbytes.extend_from_slice(&w.to_le_bytes());
+    }
+    let _ = fs::write(format!("{out}.vram.bin"), &vbytes);
+
+    let frame = psx.bus.gpu.get_rgba();
+    let png = encode_png(&frame.data, frame.width, frame.height);
+    let _ = fs::write(out, &png);
+    eprintln!("wrote {out} ({}x{})", frame.width, frame.height);
 }
 
 /// Headless screenshot: render a target and write a PNG of the display window.
